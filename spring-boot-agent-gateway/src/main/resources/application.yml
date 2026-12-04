@@ -1,0 +1,31 @@
+server:
+  port: ${GATEWAY_PORT:8080}
+
+spring:
+  datasource:
+    url: ${GATEWAY_DB_URL:jdbc:postgresql://localhost:5432/web3d_agent}
+    username: ${GATEWAY_DB_USER:web3d}
+    password: ${GATEWAY_DB_PASSWORD:web3d}
+  jpa:
+    hibernate:
+      ddl-auto: update
+    open-in-view: false
+  data:
+    redis:
+      host: ${GATEWAY_REDIS_HOST:localhost}
+      port: ${GATEWAY_REDIS_PORT:6379}
+
+agent:
+  service:
+    base-url: ${AGENT_SERVICE_URL:http://127.0.0.1:8787}
+  security:
+    username: ${GATEWAY_USER:admin}
+    password: ${GATEWAY_PASSWORD:change-me}
+    approver-username: ${GATEWAY_APPROVER:approver}
+    approver-password: ${GATEWAY_APPROVER_PASSWORD:change-me}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info

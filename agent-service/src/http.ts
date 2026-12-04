@@ -1,0 +1,246 @@
+import { randomUUID } from 'node:crypto';
+import { realpath, stat } from 'node:fs/promises';
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import path from 'node:path';
+import { createSession, listSessions, readSession, saveSession } from '../../src/session.js';
+import type { PermissionMode } from '../../src/types.js';
+import { cancelTask, decideApproval, startTask, type Emit, type ServiceEvent } from './runner.js';
+import { DesktopStore, type ApprovalDecision, type TaskRecord } from './store.js';
+
+type TimedEvent = ServiceEvent & {
+  taskId: string;
+  seq: number;
+  at: string;
+};
+
+interface TaskStream {
+  seq: number;
+  events: TimedEvent[];
+  subscribers: Set<ServerResponse>;
+}
+
+const MAX_BODY_BYTES = 1024 * 1024;
+const MAX_EVENTS_PER_TASK = 2000;
+const streams = new Map<string, TaskStream>();
+
+function corsHeaders(): Record<string, string> {
+  return {
+    'Access-Control-Allow-Origin': process.env.WEB3D_AGENT_SERVICE_CORS_ORIGIN?.trim() || '*',
+    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type',
+  };
+}
+
+function sendJson(response: ServerResponse, status: number, body: unknown): void {
+  const text = JSON.stringify(body);
+  response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': Buffer.byteLength(text), ...corsHeaders() });
+  response.end(text);
+}
+
+function sendError(response: ServerResponse, status: number, message: string): void {
+  sendJson(response, status, { error: message });
+}
+
+async function readBody(request: IncomingMessage): Promise<Record<string, unknown>> {
+  let size = 0;
+  const chunks: Buffer[] = [];
+  for await (const chunk of request) {
+    const buffer = Buffer.from(chunk);
+    size += buffer.length;
+    if (size > MAX_BODY_BYTES) throw new Error('请求体超过 1 MiB');
+    chunks.push(buffer);
+  }
+  if (!chunks.length) return {};
+  const value: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('请求体必须是 JSON 对象');
+  return value as Record<string, unknown>;
+}
+
+function stringField(body: Record<string, unknown>, key: string, max = 2000): string {
+  const value = body[key];
+  if (typeof value !== 'string') throw new Error(`${key} 必须是字符串`);
+  return value.trim().slice(0, max);
+}
+
+function streamFor(taskId: string): TaskStream {
+  let stream = streams.get(taskId);
+  if (!stream) { stream = { seq: 0, events: [], subscribers: new Set() }; streams.set(taskId, stream); }
+  return stream;
+}
+
+// 任务事件既缓存给迟到的订阅者，也实时推给当前连接。
+export function createEmitter(): Emit {
+  return (event: ServiceEvent) => {
+    const taskId = 'taskId' in event && typeof event.taskId === 'string' ? event.taskId : undefined;
+    if (!taskId) return;
+    const stream = streamFor(taskId);
+    const timed: TimedEvent = { ...event, taskId, seq: ++stream.seq, at: new Date().toISOString() } as TimedEvent;
+    stream.events.push(timed);
+    if (stream.events.length > MAX_EVENTS_PER_TASK) stream.events.splice(0, stream.events.length - MAX_EVENTS_PER_TASK);
+    const data = `data: ${JSON.stringify(timed)}\n\n`;
+    for (const subscriber of stream.subscribers) subscriber.write(data);
+  };
+}
+
+async function openSse(response: ServerResponse, taskId: string, after: number): Promise<void> {
+  response.writeHead(200, {
+    'Content-Type': 'text/event-stream; charset=utf-8',
+    'Cache-Control': 'no-cache, no-transform',
+    Connection: 'keep-alive',
+    'X-Accel-Buffering': 'no',
+    ...corsHeaders(),
+  });
+  const stream = streamFor(taskId);
+  for (const event of stream.events) if (event.seq > after) response.write(`data: ${JSON.stringify(event)}\n\n`);
+  stream.subscribers.add(response);
+  const heartbeat = setInterval(() => response.write(': ping\n\n'), 15_000);
+  response.on('close', () => { clearInterval(heartbeat); stream.subscribers.delete(response); });
+}
+
+export function createHttpServer(store: DesktopStore): ReturnType<typeof createServer> {
+  const emit = createEmitter();
+
+  return createServer(async (request, response) => {
+    try {
+      const url = new URL(request.url ?? '/', 'http://localhost');
+      const parts = url.pathname.split('/').filter(Boolean);
+      if (request.method === 'OPTIONS') { response.writeHead(204, corsHeaders()); response.end(); return; }
+
+      if (request.method === 'GET' && url.pathname === '/api/health') {
+        sendJson(response, 200, { ok: true, service: 'web3d-agent-service', node: process.version });
+        return;
+      }
+
+      if (request.method === 'GET' && url.pathname === '/api/projects') {
+        sendJson(response, 200, { projects: store.snapshot().projects });
+        return;
+      }
+
+      if (request.method === 'POST' && url.pathname === '/api/projects') {
+        const body = await readBody(request);
+        const name = stringField(body, 'name', 120);
+        const cwd = stringField(body, 'cwd', 1000);
+        if (!path.isAbsolute(cwd)) throw new Error('cwd 必须是绝对路径');
+        const resolved = await realpath(cwd);
+        if (!(await stat(resolved)).isDirectory()) throw new Error('cwd 必须是目录');
+        const existing = store.snapshot().projects.find(item => item.cwd === resolved);
+        if (existing) { sendJson(response, 200, { project: existing }); return; }
+        // 先收集 CLI 历史会话，再一次性写入状态。
+        const imported = await listSessions(resolved);
+        let projectId = '';
+        await store.mutate(state => {
+          state.projects.unshift({ id: randomUUID(), name: name || path.basename(resolved), cwd: resolved, createdAt: new Date().toISOString() });
+          projectId = state.projects[0]!.id;
+        });
+        await store.mutate(state => {
+          const project = state.findProject(projectId)!;
+          for (const old of imported) {
+            if (state.sessions.some(item => item.id === old.id)) continue;
+            const firstUser = old.messages.find(message => message.role === 'user');
+            state.sessions.unshift({
+              id: old.id, projectId,
+              title: (typeof firstUser?.content === 'string' ? firstUser.content : '历史会话').slice(0, 60),
+              createdAt: old.createdAt, updatedAt: old.updatedAt,
+            });
+          }
+        });
+        sendJson(response, 201, { project: store.findProject(projectId) });
+        return;
+      }
+
+      if (request.method === 'GET' && url.pathname === '/api/sessions') {
+        const projectId = url.searchParams.get('projectId') ?? '';
+        sendJson(response, 200, { sessions: store.snapshot().sessions.filter(item => !projectId || item.projectId === projectId) });
+        return;
+      }
+
+      if (request.method === 'POST' && url.pathname === '/api/sessions') {
+        const body = await readBody(request);
+        const project = store.findProject(stringField(body, 'projectId'));
+        if (!project) { sendError(response, 404, '项目不存在'); return; }
+        const title = stringField(body, 'title', 120) || '新会话';
+        const cliSession = createSession(project.cwd);
+        await saveSession(cliSession);
+        let sessionId = '';
+        await store.mutate(state => {
+          const now = new Date().toISOString();
+          state.sessions.unshift({ id: cliSession.id, projectId: project.id, title, createdAt: now, updatedAt: now });
+          sessionId = cliSession.id;
+        });
+        sendJson(response, 201, { session: store.findSession(sessionId) });
+        return;
+      }
+
+      if (request.method === 'GET' && parts[0] === 'api' && parts[1] === 'sessions' && parts[3] === 'messages') {
+        const session = store.findSession(parts[2] ?? '');
+        const project = session ? store.findProject(session.projectId) : undefined;
+        if (!session || !project) { sendError(response, 404, '会话不存在'); return; }
+        const messages = (await readSession(project.cwd, session.id)).messages;
+        sendJson(response, 200, { sessionId: session.id, messages });
+        return;
+      }
+
+      if (request.method === 'GET' && url.pathname === '/api/tasks') {
+        const sessionId = url.searchParams.get('sessionId') ?? '';
+        const tasks: TaskRecord[] = store.snapshot().tasks.filter(item => !sessionId || item.sessionId === sessionId);
+        sendJson(response, 200, { tasks });
+        return;
+      }
+
+      if (request.method === 'POST' && url.pathname === '/api/tasks') {
+        const body = await readBody(request);
+        const mode = typeof body.mode === 'string' && ['ask', 'auto-edit', 'plan'].includes(body.mode) ? body.mode as PermissionMode : 'ask';
+        const taskId = startTask(store, emit, {
+          sessionId: stringField(body, 'sessionId'), projectId: stringField(body, 'projectId'),
+          prompt: stringField(body, 'prompt', 20_000), mode, demo: body.demo === true,
+        });
+        if (!taskId) { sendError(response, 409, '会话不存在、任务文本为空或该会话已有运行中的任务'); return; }
+        sendJson(response, 201, { taskId });
+        return;
+      }
+
+      if (request.method === 'GET' && parts[0] === 'api' && parts[1] === 'tasks' && parts[3] === 'events') {
+        const taskId = parts[2] ?? '';
+        if (!store.findTask(taskId)) { sendError(response, 404, '任务不存在'); return; }
+        const after = Number(url.searchParams.get('after') ?? 0);
+        await openSse(response, taskId, Number.isFinite(after) && after > 0 ? Math.floor(after) : 0);
+        return;
+      }
+
+      if (request.method === 'GET' && parts[0] === 'api' && parts[1] === 'tasks' && parts.length === 3) {
+        const task = store.findTask(parts[2] ?? '');
+        if (!task) { sendError(response, 404, '任务不存在'); return; }
+        sendJson(response, 200, { task });
+        return;
+      }
+
+      if (request.method === 'POST' && parts[0] === 'api' && parts[1] === 'tasks' && parts[3] === 'cancel') {
+        if (!cancelTask(store, emit, parts[2] ?? '')) { sendError(response, 409, '任务未在运行'); return; }
+        sendJson(response, 200, { ok: true });
+        return;
+      }
+
+      if (request.method === 'GET' && url.pathname === '/api/approvals') {
+        const status = url.searchParams.get('status') ?? 'pending';
+        const approvals = store.snapshot().approvals.filter(item => status === 'all' || item.status === status);
+        sendJson(response, 200, { approvals });
+        return;
+      }
+
+      if (request.method === 'POST' && parts[0] === 'api' && parts[1] === 'approvals' && parts[3] === 'decide') {
+        const body = await readBody(request);
+        const decision = body.decision as ApprovalDecision;
+        if (!['approve', 'reject', 'modify'].includes(decision)) { sendError(response, 400, 'decision 必须是 approve、reject 或 modify'); return; }
+        const comment = typeof body.comment === 'string' ? body.comment.slice(0, 4000) : undefined;
+        const approval = decideApproval(store, emit, parts[2] ?? '', decision, comment);
+        if (!approval) { sendError(response, 409, '审批不存在或已处理'); return; }
+        sendJson(response, 200, { approval });
+        return;
+      }
+
+      sendError(response, 404, '未知接口');
+    } catch (error) {
+      sendError(response, 500, error instanceof Error ? error.message : String(error));
+    }
+  });
+}

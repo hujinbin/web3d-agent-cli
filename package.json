@@ -30,6 +30,10 @@
     "start": "node dist/src/cli.js",
     "typecheck": "tsc --noEmit",
     "test": "npm run build && node --test dist/tests/*.test.js",
+    "dev:service": "tsx agent-service/src/index.ts",
+    "start:service": "node dist/agent-service/src/index.js",
+    "dev:desktop": "npm --prefix desktop run dev",
+    "build:desktop": "npm --prefix desktop run build",
     "prepack": "npm run build"
   },
   "devDependencies": {

@@ -1,0 +1,75 @@
+# 桌面智能体工作台扩展（阶段 1）
+
+本仓库原有的 CLI 是 **TypeScript + DeepSeek Harness（DSH）** 实现，不是 Python LangGraph，因此阶段 1 把 CLI 核心直接封装成 Node Agent 服务，而不是另写一套 Python Agent。Spring Boot 网关作为独立骨架提供，后续可替换 Node 服务中的项目/审批持久化职责。
+
+## 新增结构
+
+```text
+agent-service/                    # Node HTTP/SSE 服务，复用 runAgent / session / tools / rules
+  src/store.ts                    # 项目、会话、任务、审批的内存状态与原子落盘
+  src/runner.ts                   # 远程 approve 回调：暂停等待人工决策后恢复 DSH 循环
+  src/policy.ts                   # 工具白名单、高危命令拦截
+  src/http.ts                     # REST + SSE 接口
+desktop/                          # Electron + React + TypeScript + Vite 工作台
+  electron/                       # 主进程与目录选择 IPC
+  src/components/                 # 侧栏、对话、审批弹窗、右侧多面板
+spring-boot-agent-gateway/        # Spring Boot 网关骨架（JPA/审批角色/SSE 代理/工具策略）
+docker-compose.yml                # PostgreSQL + Redis；Milvus 留待 RAG 阶段
+```
+
+## 本地启动
+
+```powershell
+# 1. 依赖与原有 CLI 测试
+npm ci
+npm test
+
+# 2. Agent 服务（默认 127.0.0.1:8787）
+npm run dev:service
+
+# 3. 前端开发服务器（另一个终端）
+npm install --prefix desktop
+npm --prefix desktop run dev
+
+# 4. Electron 窗口（再开一个终端，指向 Vite 开发服务器）
+$env:VITE_DEV_SERVER_URL = "http://127.0.0.1:5173"
+npm --prefix desktop run electron
+```
+
+首次运行在左侧点击“新建项目”选择目标项目目录，再新建会话。勾选“离线演示”可在没有模型接口的情况下验证工具调用与审批链路；真实任务需先在 CLI 中完成 `/setup` 或配置 `web3d-agent.json`。
+
+## 审批链路
+
+1. `POST /api/tasks` 创建任务，SSE 从 `GET /api/tasks/:id/events?after=<seq>` 推送事件。
+2. DSH 执行到写文件或命令工具时，`runner.ts` 的 `approve` 回调写入待审批记录并暂停。
+3. 前端收到 `approval_required` 后弹出审批卡片；调用 `POST /api/approvals/:id/decide`。
+4. `approve` 对应 `approve/reject`，`modify` 会把填写的反馈作为后续用户轮次自动续跑（最多 3 轮）。
+5. 审批超时（默认 10 分钟，可用 `WEB3D_APPROVAL_TIMEOUT_MS` 调整）自动拒绝，避免 Agent 永久挂起。
+
+服务端状态文件默认在 `~/.web3d-agent-desktop/state.json`，CLI 会话正文仍在目标项目的 `.web3d-agent/sessions/`。可用 `WEB3D_AGENT_SERVICE_DATA`、`WEB3D_AGENT_SERVICE_PORT`、`WEB3D_AGENT_SERVICE_CORS_ORIGIN` 覆盖。
+
+## 切换到 Spring Boot 网关
+
+```powershell
+docker compose up -d
+cd spring-boot-agent-gateway
+mvn spring-boot:run
+```
+
+前端构建时指定：
+
+```powershell
+$env:VITE_API_BASE_URL = "http://127.0.0.1:8080"
+$env:VITE_API_USERNAME = "admin"
+$env:VITE_API_PASSWORD = "change-me"
+```
+
+网关的审批接口要求 `APPROVER` 角色，默认用户 `approver` / `change-me`，通过 `GATEWAY_APPROVER*` 环境变量修改。阶段 1 中审批的**权威状态仍在 Node 服务**，网关只在拉取审批列表时写入 PostgreSQL 镜像并转发决策；工具执行策略目前由 `agent-service/src/policy.ts` 强制，`ToolPolicy.java` 预留给后续 MCP Server 统一接入。
+
+> 本机未安装 JDK/Maven，Spring Boot 骨架**未在本环境编译验证**，需要在你的开发环境执行 `mvn test` 确认。
+
+## 当前边界
+
+- 右侧代码面板是本地草稿，尚未写回项目文件；网页预览通过 iframe 加载本地地址。
+- 终端面板展示实时工具日志，不是完整交互式 shell；真实命令仍由 CLI 的 `run_command` 在审批后执行。
+- 未实现多租户、自动更新、打包签名与 RAG；这些属于阶段 2/3。
