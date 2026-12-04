@@ -5,7 +5,8 @@
 ## 新增结构
 
 ```text
-agent-service/                    # Node HTTP/SSE 服务，复用 runAgent / session / tools / rules
+cli/                              # 原 CLI 源码、测试与构建脚本（src / tests / scripts）
+agent-service/                    # Node HTTP/SSE 服务，复用 cli/src 的 runAgent / session / tools / rules
   src/store.ts                    # 项目、会话、任务、审批的内存状态与原子落盘
   src/runner.ts                   # 远程 approve 回调：暂停等待人工决策后恢复 DSH 循环
   src/policy.ts                   # 工具白名单、高危命令拦截

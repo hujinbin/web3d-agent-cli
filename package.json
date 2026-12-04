@@ -12,10 +12,10 @@
   },
   "type": "module",
   "bin": {
-    "web3d-agent": "dist/src/cli.js"
+    "web3d-agent": "dist/cli/src/cli.js"
   },
   "files": [
-    "dist/src",
+    "dist/cli/src",
     "docs",
     "README.md",
     "THIRD_PARTY_NOTICES.md",
@@ -25,11 +25,11 @@
     "node": ">=22"
   },
   "scripts": {
-    "build": "tsc && node scripts/build-cli.mjs",
-    "dev": "tsx src/cli.ts",
-    "start": "node dist/src/cli.js",
+    "build": "tsc && node cli/scripts/build-cli.mjs",
+    "dev": "tsx cli/src/cli.ts",
+    "start": "node dist/cli/src/cli.js",
     "typecheck": "tsc --noEmit",
-    "test": "npm run build && node --test dist/tests/*.test.js",
+    "test": "npm run build && node --test dist/cli/tests/*.test.js",
     "dev:service": "tsx agent-service/src/index.ts",
     "start:service": "node dist/agent-service/src/index.js",
     "dev:desktop": "npm --prefix desktop run dev",

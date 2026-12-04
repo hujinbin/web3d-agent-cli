@@ -4,7 +4,7 @@ import { createRequire, isBuiltin } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const require = createRequire(path.join(root, 'package.json'));
 const harnessVersion = require('@deepseek-ai/dsh-agent-loop/package.json').version;
 const llmVersion = require('@deepseek-ai/dsh-llm/package.json').version;
@@ -14,8 +14,8 @@ let patchedModules = 0;
 
 const result = await build({
   absWorkingDir: root,
-  entryPoints: ['src/cli.ts'],
-  outfile: 'dist/src/cli.js',
+  entryPoints: ['cli/src/cli.ts'],
+  outfile: 'dist/cli/src/cli.js',
   bundle: true,
   platform: 'node',
   format: 'esm',
@@ -63,4 +63,4 @@ for (const output of result.outputFiles) {
   await mkdir(path.dirname(output.path), { recursive: true });
   await writeFile(output.path, output.contents);
 }
-console.log(`已构建自包含 CLI dist/src/cli.js，DSH ${harnessVersion}。`);
+console.log(`已构建自包含 CLI dist/cli/src/cli.js，DSH ${harnessVersion}。`);

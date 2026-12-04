@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import type { PermissionMode } from '../../src/types.js';
+import type { PermissionMode } from '../../cli/src/types.js';
 
 export interface ProjectRecord {
   id: string;

@@ -2,8 +2,10 @@
 
 CLI 基于 DeepSeek Harness 的核心插件组合，使用兼容 OpenAI 的 Chat Completions 协议接入模型。固定依赖 DSH `0.2.1-rc.5` 与 Cordis `4.0.5`，版本通过 `package-lock.json` 锁定。
 
+CLI 源码位于 `cli/src/`，测试位于 `cli/tests/`，构建脚本位于 `cli/scripts/`。
+
 ```text
-cli.ts
+cli/src/cli.ts
   ├─ config.ts             配置优先级与参数校验
   ├─ setup.ts              模型发现与首次配置向导
   ├─ terminal.ts           终端提问、隐藏输入与历史处理
@@ -35,7 +37,7 @@ cli.ts
 6. 将 DSH 当前任务的消息投影到 Session v1，保留思考协议字段、原始工具参数和配对结果，保存后进入下一步。
 7. 达到模型调用轮次限制、取消或发生错误时，等待 DSH 执行收敛，补齐工具结果并保存，随后释放 Context。
 
-`maxParallelToolCalls` 设置为 `1`，保持编辑顺序与文件状态一致。流式输出期间只显示普通文本，工具参数在完整响应通过校验后进入 DSH。`src/agent.ts` 的 `runAgent()` 保留原有接口并委托 DSH 运行时，预算和结果大小处理在此共享。
+`maxParallelToolCalls` 设置为 `1`，保持编辑顺序与文件状态一致。流式输出期间只显示普通文本，工具参数在完整响应通过校验后进入 DSH。`cli/src/agent.ts` 的 `runAgent()` 保留原有接口并委托 DSH 运行时，预算和结果大小处理在此共享。
 
 ## 规则与权限
 
@@ -68,7 +70,7 @@ cli.ts
 
 离线演示只模拟模型决策，目录检查等工具真实执行。它不证明某个商业模型或网关可以连通。`check_project` 的启发式观察也不等同于 Python 测试、前端构建或 Three.js 实际渲染结果。
 
-DSH 预览包固定的 Zod 版本通过本项目 `overrides` 覆盖为 `4.6.7`。构建先执行 TypeScript 编译，再通过 `scripts/build-cli.mjs` 将 DSH 和 Zod 编入 CLI 入口。DSH 相关包作为构建依赖维护，发布包中的命令使用已构建的运行时。
+DSH 预览包固定的 Zod 版本通过本项目 `overrides` 覆盖为 `4.6.7`。构建先执行 TypeScript 编译，再通过 `cli/scripts/build-cli.mjs` 将 DSH 和 Zod 编入 CLI 入口。DSH 相关包作为构建依赖维护，发布包中的命令使用已构建的运行时。
 
 构建脚本固化 CLI 与 DSH 内部的版本元数据，并验证产物的外部引用全部属于 Node 内建模块。DSH `dsh-llm` 读取版本元数据的位置按固定版本匹配，升级上游包时需重新核对该构建适配。独立目录测试确认入口文件可以单独启动 DSH、模型适配和工具执行。
 

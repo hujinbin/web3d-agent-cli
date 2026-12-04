@@ -1,13 +1,13 @@
 import { realpath } from 'node:fs/promises';
-import { runAgent } from '../../src/agent.js';
-import { loadConfig } from '../../src/config.js';
-import { loadApiKey } from '../../src/credentials.js';
-import { DemoProvider } from '../../src/providers/demo.js';
-import { OpenAICompatibleProvider } from '../../src/providers/openai.js';
-import { buildSystemPrompt, loadRules } from '../../src/rules/index.js';
-import { readSession, saveSession } from '../../src/session.js';
-import { createTools } from '../../src/tools/index.js';
-import type { AgentEvent, ApprovalRequest, PermissionMode } from '../../src/types.js';
+import { runAgent } from '../../cli/src/agent.js';
+import { loadConfig } from '../../cli/src/config.js';
+import { loadApiKey } from '../../cli/src/credentials.js';
+import { DemoProvider } from '../../cli/src/providers/demo.js';
+import { OpenAICompatibleProvider } from '../../cli/src/providers/openai.js';
+import { buildSystemPrompt, loadRules } from '../../cli/src/rules/index.js';
+import { readSession, saveSession } from '../../cli/src/session.js';
+import { createTools } from '../../cli/src/tools/index.js';
+import type { AgentEvent, ApprovalRequest, PermissionMode } from '../../cli/src/types.js';
 import { applyPolicy } from './policy.js';
 import { DesktopStore, type ApprovalDecision, type ApprovalRecord, type TaskStatus } from './store.js';
 

@@ -1,4 +1,4 @@
-import type { ToolDefinition } from '../../src/types.js';
+import type { ToolDefinition } from '../../cli/src/types.js';
 
 // 桌面服务先做一层显式策略：CLI 自身的工作区边界和文件状态检查仍然保留。
 const ALLOWED_TOOLS = new Set([

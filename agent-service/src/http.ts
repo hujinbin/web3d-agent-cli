@@ -2,8 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { realpath, stat } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import path from 'node:path';
-import { createSession, listSessions, readSession, saveSession } from '../../src/session.js';
-import type { PermissionMode } from '../../src/types.js';
+import { createSession, listSessions, readSession, saveSession } from '../../cli/src/session.js';
+import type { PermissionMode } from '../../cli/src/types.js';
 import { cancelTask, decideApproval, startTask, type Emit, type ServiceEvent } from './runner.js';
 import { DesktopStore, type ApprovalDecision, type TaskRecord } from './store.js';
 
