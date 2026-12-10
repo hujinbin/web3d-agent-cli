@@ -11,6 +11,38 @@ web3d › 检查模型切换后 GPU 内存持续增长的问题，修复并运�
                     ↑ 项目规则、执行权限与文件状态检查 ↑
 ```
 
+仓库还附带桌面智能体工作台和可选的 Spring Boot 网关，具体组成见下文“仓库结构”。
+
+## 仓库结构
+
+仓库包含四个可独立运行的子项目，共用以目标项目为单位的工作区约定（`web3d-agent.json`、`AGENTS.md`、`.web3d-agent/`）：
+
+```text
+web3d-agent-cli/
+├── cli/                          # 终端智能体：DSH 运行时、模型适配、工具、规则、会话
+│   ├── src/                      # CLI 源码
+│   ├── tests/                    # node --test 测试
+│   └── scripts/build-cli.mjs     # esbuild 自包含构建脚本
+├── agent-service/                # Node HTTP/SSE 服务，复用 cli/src 的运行时
+│   └── src/                      # 项目/会话/任务/审批状态，REST + SSE
+├── desktop/                      # Electron + React + Vite 桌面工作台
+│   ├── electron/                 # 主进程与目录选择 IPC
+│   └── src/                      # 三栏界面、审批弹窗、代码与预览面板
+├── spring-boot-agent-gateway/    # Spring Boot 网关骨架（JPA + 审批角色 + SSE 代理）
+├── docs/                         # 架构与桌面扩展说明
+├── docker-compose.yml            # PostgreSQL + Redis；Milvus 留待 RAG 阶段
+├── package.json                  # 根脚本：CLI / Agent 服务 / 桌面
+└── tsconfig.json                 # CLI 与 agent-service 的编译范围
+```
+
+三条运行路径：
+
+```text
+CLI        独立进程，直接读写目标项目
+桌面端     Vite / Electron → Agent 服务(8787) → DSH 运行时 → 目标项目
+网关模式   Vite / Electron → Spring Boot(8080) → Agent 服务(8787) → 目标项目
+```
+
 ## 安装与首次配置
 
 需要 **Node.js 22 或更新版本**。Python 只在目标项目的后端任务需要时使用，CLI 本身不依赖 Python。
@@ -61,6 +93,8 @@ web3d-agent run "检查场景资源销毁" --base-url http://localhost:11434/v1 
 - 请求超时、命令超时、输出大小、模型调用轮次和上下文字符预算。
 - 不需要模型或网络的演示模式，以及本地 HTTP 模拟服务测试。
 - `check` / `check --json` 本地项目诊断，以及 `doctor --json` 运行时与配置报告。
+- 桌面工作台：Node Agent HTTP/SSE 服务、Electron + React 三栏界面、远程审批弹窗与实时工具日志。
+- 可选 Spring Boot 网关骨架：JPA 持久化、审批角色与 Agent 服务代理。
 
 ## 检查项目与 DSH 配置
 
@@ -202,26 +236,176 @@ your-project/
 
 退出码：`0` 表示循环正常结束，`1` 表示配置或运行错误，`2` 表示达到轮次上限，`130` 表示取消。正常结束只代表执行循环结束，是否通过测试应以实际工具输出为准。
 
-## 开发与验证
+## 环境准备
+
+| 子项目 | 运行时 | 说明 |
+| --- | --- | --- |
+| CLI / Agent 服务 | Node.js 22+ | CLI 本身不依赖 Python |
+| 桌面工作台 | Node.js 22+ | Vite 渲染层 + Electron 外壳 |
+| Spring Boot 网关 | JDK 17 + Maven 3.9+ | 可选，仅网关模式需要 |
+| PostgreSQL / Redis | Docker Compose | 可选，仅网关模式需要 |
+
+在仓库根目录安装根依赖和桌面端依赖：
 
 ```powershell
 cd E:\github\web3d-agent-cli
 npm ci
-npm run build
-npm start
-
-npm run dev -- --help
-npm run typecheck
-npm test
-npm pack --dry-run
+npm ci --prefix desktop
 ```
 
-测试覆盖真实 DSH 运行时中的工具调用配对、审批、取消、上下文边界，以及 SSE 工具参数分片、思考内容回传、接口截断、路径边界、文件过期、规则加载、会话恢复与 CLI 贯通。API 测试使用本机 HTTP 假服务。Windows 中创建文件符号链接需要权限，相应测试无法创建时明确跳过。目录 junction 边界另有测试。
+根 `package.json` 提供的脚本：
+
+| 命令 | 作用 |
+| --- | --- |
+| `npm run dev` | 用 tsx 直接运行 CLI 源码 |
+| `npm run build` | `tsc` 编译 CLI 与 agent-service，再由 esbuild 打包自包含 CLI |
+| `npm start` | 运行构建产物 `dist/cli/src/cli.js` |
+| `npm run typecheck` / `npm test` | 类型检查 / 构建后运行测试 |
+| `npm run dev:service` | 用 tsx 启动 Agent 服务（`127.0.0.1:8787`） |
+| `npm run start:service` | 运行 `dist/agent-service/src/index.js` |
+| `npm run dev:desktop` | 启动桌面端 Vite 开发服务器（`127.0.0.1:5173`） |
+| `npm run build:desktop` | 类型检查并构建桌面端渲染层到 `desktop/dist` |
+
+`npm run typecheck` 覆盖 `cli/src`、`cli/tests` 和 `agent-service/src`；桌面端使用自己的 `desktop/tsconfig.json`，在 `build:desktop` 中执行类型检查。
+
+## 各子项目启动与打包
+
+### 1. CLI 终端智能体
+
+```powershell
+# 开发运行
+npm run dev -- --help
+npm run dev -- chat -C E:\github\your-web3d-project
+
+# 构建与运行
+npm run build          # 产出 dist/cli/src/cli.js（DSH 与 Zod 已内嵌的单文件）
+npm start              # 等价于 node dist/cli/src/cli.js
+```
+
+打包发布：
+
+```powershell
+npm pack --dry-run     # 预览发布文件清单
+npm pack               # 生成 web3d-agent-cli-0.1.0.tgz
+npm install -g .\web3d-agent-cli-0.1.0.tgz   # 本机安装验证
+web3d-agent --help
+```
+
+`prepack` 会自动执行 `npm run build`；`package.json` 的 `files` 只包含 `dist/cli/src`、`docs`、README、许可与第三方声明。发布到 npm 后即为 `npm install -g web3d-agent-cli` / `npx web3d-agent-cli`。
+
+### 2. Agent 服务（Node HTTP/SSE）
+
+Agent 服务复用 `cli/src` 的 `runAgent`、会话、工具与规则，为桌面端和网关提供 REST + SSE。默认只监听本机回环地址 `127.0.0.1:8787`。
+
+```powershell
+# 开发
+npm run dev:service
+
+# 构建与运行
+npm run build           # tsc 输出 dist/agent-service
+npm run start:service
+```
+
+| 环境变量 | 默认值 | 作用 |
+| --- | --- | --- |
+| `WEB3D_AGENT_SERVICE_PORT` | `8787` | 监听端口 |
+| `WEB3D_AGENT_SERVICE_DATA` | `~/.web3d-agent-desktop/state.json` | 项目、会话、任务、审批状态落盘位置 |
+| `WEB3D_AGENT_SERVICE_CORS_ORIGIN` | `*` | 允许的前端来源 |
+| `WEB3D_APPROVAL_TIMEOUT_MS` | `600000` | 审批等待上限，超时自动拒绝 |
+
+真实任务需要模型配置：先在 CLI 执行 `web3d-agent setup` 或会话内 `/setup`，或在目标项目写入 `web3d-agent.json`。桌面端勾选“离线演示”可在没有模型接口的情况下验证工具调用与审批链路。
+
+### 3. 桌面工作台（Electron + React + Vite）
+
+按依赖顺序启动 Agent 服务、Vite 开发服务器和 Electron 窗口（各占一个终端）：
+
+```powershell
+# 终端 1：Agent 服务
+npm run dev:service
+
+# 终端 2：Vite 开发服务器 http://127.0.0.1:5173
+npm run dev:desktop
+
+# 终端 3：Electron 窗口加载 Vite 地址
+$env:VITE_DEV_SERVER_URL = "http://127.0.0.1:5173"
+npm --prefix desktop run electron
+```
+
+构建：
+
+```powershell
+npm run build:desktop   # tsc --noEmit + vite build → desktop/dist
+```
+
+Electron 在未设置 `VITE_DEV_SERVER_URL`（或 `NODE_ENV=production`）时直接加载 `desktop/dist/index.html`，所以构建后可以执行 `npm --prefix desktop run electron` 离线打开界面。仓库当前未配置 electron-builder 或安装包签名，`build:desktop` 只产出渲染层 bundle，不生成 `.exe` / `.dmg` 安装包。
+
+前端构建时可指定连接地址：
+
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `VITE_API_BASE_URL` | `http://127.0.0.1:8787` | Node Agent 服务地址；网关模式下改为 `http://127.0.0.1:8080` |
+| `VITE_API_USERNAME` / `VITE_API_PASSWORD` | 空 | 连接 Spring Boot 网关时使用的 Basic 凭据 |
+
+### 4. Spring Boot 网关（可选）
+
+网关提供 JPA 持久化、审批角色与 SSE 代理，Agent 内核仍由 Node 服务执行。需要 JDK 17 和 Maven。
+
+```powershell
+# 1. 启动 PostgreSQL 5432 与 Redis 6379
+docker compose up -d
+
+# 2. 启动 Agent 服务（保持运行）
+npm run dev:service
+
+# 3. 启动网关，默认 http://127.0.0.1:8080
+cd spring-boot-agent-gateway
+mvn spring-boot:run
+```
+
+打包与运行：
+
+```powershell
+cd spring-boot-agent-gateway
+mvn clean package                       # 产出 target/agent-gateway-0.1.0.jar
+java -jar target/agent-gateway-0.1.0.jar
+```
+
+| 环境变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `GATEWAY_PORT` | `8080` | 网关端口 |
+| `GATEWAY_DB_URL` / `GATEWAY_DB_USER` / `GATEWAY_DB_PASSWORD` | `jdbc:postgresql://localhost:5432/web3d_agent` / `web3d` / `web3d` | 与 docker-compose 一致 |
+| `GATEWAY_REDIS_HOST` / `GATEWAY_REDIS_PORT` | `localhost` / `6379` | Redis 地址 |
+| `AGENT_SERVICE_URL` | `http://127.0.0.1:8787` | Node Agent 服务地址 |
+| `GATEWAY_USER` / `GATEWAY_PASSWORD` | `admin` / `change-me` | 普通登录用户 |
+| `GATEWAY_APPROVER` / `GATEWAY_APPROVER_PASSWORD` | `approver` / `change-me` | 审批用户（`APPROVER` 角色） |
+
+连接网关的桌面端配置：
+
+```powershell
+$env:VITE_API_BASE_URL = "http://127.0.0.1:8080"
+$env:VITE_API_USERNAME = "admin"
+$env:VITE_API_PASSWORD = "change-me"
+npm run build:desktop
+```
+
+默认口令仅用于本地开发，部署前必须修改。阶段 1 中审批的权威状态仍在 Node 服务，网关只在拉取审批列表时写入 PostgreSQL 镜像并转发决策。网关骨架尚未在本仓库环境编译验证，需在具备 JDK/Maven 的环境执行 `mvn test` 确认。
+
+### 启动组合参考
+
+| 目标 | 需要启动的进程 |
+| --- | --- |
+| 只用终端 | CLI |
+| 桌面 + Node 服务 | Agent 服务 + Vite（+ Electron） |
+| 桌面 + 网关 | Docker（PostgreSQL/Redis）+ Agent 服务 + 网关 + Vite/Electron |
+
+## 测试与验证
+
+`npm test` 覆盖真实 DSH 运行时中的工具调用配对、审批、取消、上下文边界，以及 SSE 工具参数分片、思考内容回传、接口截断、路径边界、文件过期、规则加载、会话恢复与 CLI 贯通。API 测试使用本机 HTTP 假服务。Windows 中创建文件符号链接需要权限，相应测试无法创建时明确跳过。目录 junction 边界另有测试。
 
 模型配置还验证了首次向导、模型切换、隐藏输入与取消后的恢复。Windows DPAPI 已在本机使用假密钥实际读写。macOS 钥匙串和 Linux Secret Service 的命令协议使用模拟执行器验证，对应系统实测待补充。
 
 本次挂载的 DSH 服务负责 Agent 循环、LLM、会话、投影、系统提示词和工具。终端可以通过批准后的命令运行目标项目自己的构建与测试。浏览器、WebGL 画面等验证以实际工具执行结果为准。
 
-CLI 源码位于 `cli/src/`，测试位于 `cli/tests/`，构建脚本位于 `cli/scripts/`。架构说明见 [docs/architecture.md](docs/architecture.md)。桌面智能体工作台（Node Agent HTTP/SSE 服务、Electron + React 三栏面板、Spring Boot 网关骨架）的运行方式见 [docs/desktop-extension.md](docs/desktop-extension.md)。
+CLI 源码位于 `cli/src/`，测试位于 `cli/tests/`，构建脚本位于 `cli/scripts/`；Agent 服务位于 `agent-service/src/`；桌面工作台位于 `desktop/`；网关位于 `spring-boot-agent-gateway/`。架构说明见 [docs/architecture.md](docs/architecture.md)，桌面工作台与网关的审批链路见 [docs/desktop-extension.md](docs/desktop-extension.md)。
 
 协议与领域规则参考：[Chat Completions API](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create)、[Three.js 资源清理](https://threejs.org/manual/#en/cleanup)、[FastAPI 异步边界](https://fastapi.tiangolo.com/async/)。
