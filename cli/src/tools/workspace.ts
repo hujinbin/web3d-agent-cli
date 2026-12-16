@@ -49,11 +49,11 @@ function isInside(root: string, target: string): boolean {
   return relative === '' || (!relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative));
 }
 
-export async function workspacePath(context: ToolContext, input: string): Promise<string> {
-  checkAbort(context);
+// 桌面服务的只读文件接口复用同一套边界检查，避免出现绕过工作区限制的第二条路径。
+export async function resolveInWorkspace(cwd: string, input: string): Promise<string> {
   if (input.includes('\0') || input.replaceAll('\\', '/').split('/').includes('..')) throw new Error('路径不允许使用 .. 跳转');
   if (process.platform === 'win32' && input.replace(/^[a-z]:/i, '').includes(':')) throw new Error('不支持 Windows 备用数据流路径');
-  const root = await fs.realpath(context.cwd);
+  const root = await fs.realpath(cwd);
   const target = path.resolve(root, input);
   if (!isInside(root, target)) throw new Error('路径超出当前工作区');
   if (isBlocked(path.relative(root, target))) throw new Error('禁止访问版本库内部、会话记录或凭据文件');
@@ -81,6 +81,11 @@ export async function workspacePath(context: ToolContext, input: string): Promis
       existing = parent;
     }
   }
+}
+
+export async function workspacePath(context: ToolContext, input: string): Promise<string> {
+  checkAbort(context);
+  return await resolveInWorkspace(context.cwd, input);
 }
 
 export function fingerprint(content: string): string {

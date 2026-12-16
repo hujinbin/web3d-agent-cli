@@ -1,7 +1,8 @@
 import { useEffect, useRef } from 'react';
-import Editor from '@monaco-editor/react';
 import { Terminal } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
+import { ChangesPanel } from './ChangesPanel';
+import { FilePanel } from './FilePanel';
 import { useWorkbench } from '../store';
 
 function WebPreview() {
@@ -72,25 +73,8 @@ function TerminalPreview() {
   return <div className="terminal-host" ref={host} />;
 }
 
-function CodePreview() {
-  const { code, setCode } = useWorkbench();
-  return (
-    <div className="code-host">
-      <div className="code-hint">本地草稿 · 尚未写回项目文件</div>
-      <Editor
-        height="100%"
-        defaultLanguage="typescript"
-        theme="vs-dark"
-        value={code}
-        onChange={value => setCode(value ?? '')}
-        options={{ minimap: { enabled: false }, fontSize: 12, scrollBeyondLastLine: false }}
-      />
-    </div>
-  );
-}
-
 export function PreviewPanel() {
-  const { previewTab, setPreviewTab, theme, setTheme } = useWorkbench();
+  const { previewTab, setPreviewTab, theme, setTheme, changes } = useWorkbench();
   return (
     <section className="preview-panel">
       <header className="preview-header">
@@ -99,9 +83,13 @@ export function PreviewPanel() {
             { id: 'web', label: '网页' },
             { id: 'simulator', label: '模拟器' },
             { id: 'terminal', label: '终端' },
-            { id: 'code', label: '代码' },
+            { id: 'files', label: '文件' },
+            { id: 'changes', label: '变更', badge: changes.filter(item => !item.rolledBackAt).length },
           ] as const).map(tab => (
-            <button key={tab.id} className={previewTab === tab.id ? 'active' : ''} onClick={() => setPreviewTab(tab.id)}>{tab.label}</button>
+            <button key={tab.id} className={previewTab === tab.id ? 'active' : ''} onClick={() => setPreviewTab(tab.id)}>
+              {tab.label}
+              {'badge' in tab && tab.badge ? <span className="tab-badge">{tab.badge}</span> : null}
+            </button>
           ))}
         </div>
         <button className="theme-toggle" onClick={() => setTheme(theme === 'light' ? 'dark' : 'light')} title="切换深浅色">
@@ -111,7 +99,8 @@ export function PreviewPanel() {
       {previewTab === 'web' ? <WebPreview /> : null}
       {previewTab === 'simulator' ? <SimulatorPreview /> : null}
       {previewTab === 'terminal' ? <TerminalPreview /> : null}
-      {previewTab === 'code' ? <CodePreview /> : null}
+      {previewTab === 'files' ? <FilePanel /> : null}
+      {previewTab === 'changes' ? <ChangesPanel /> : null}
     </section>
   );
 }

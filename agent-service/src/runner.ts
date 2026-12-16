@@ -8,6 +8,7 @@ import { buildSystemPrompt, loadRules } from '../../cli/src/rules/index.js';
 import { readSession, saveSession } from '../../cli/src/session.js';
 import { createTools } from '../../cli/src/tools/index.js';
 import type { AgentEvent, ApprovalRequest, PermissionMode } from '../../cli/src/types.js';
+import { withChangeJournal } from './changes.js';
 import { applyPolicy } from './policy.js';
 import { DesktopStore, type ApprovalDecision, type ApprovalRecord, type TaskStatus } from './store.js';
 
@@ -16,6 +17,7 @@ export type ServiceEvent =
   | { type: 'approval_required'; approval: ApprovalRecord }
   | { type: 'approval_resolved'; approval: ApprovalRecord }
   | { type: 'task_status'; status: TaskStatus }
+  | { type: 'file_change'; change: { id: string; taskId: string; path: string; tool: string; status: 'applied' | 'rolled_back' } }
   | { type: 'done'; reason: string }
   | { type: 'error'; message: string };
 
@@ -145,7 +147,16 @@ async function executeTask(store: DesktopStore, emit: Emit, taskId: string): Pro
     reason = await runAgent({
       provider,
       model: task.demo ? 'demo' : config.model,
-      tools: applyPolicy(createTools()),
+      tools: withChangeJournal(applyPolicy(createTools()), {
+        cwd,
+        onChange: async (change) => {
+          let id = '';
+          await store.mutate(state => {
+            id = state.createChange({ taskId, sessionId: session.id, projectId: project.id, ...change }).id;
+          });
+          scoped({ type: 'file_change', change: { id, taskId, path: change.path, tool: change.tool, status: 'applied' } });
+        },
+      }),
       session: chatSession,
       prompt: task.prompt,
       systemPrompt: buildSystemPrompt({ cwd, mode: task.mode as PermissionMode, rules: loaded.rules }),

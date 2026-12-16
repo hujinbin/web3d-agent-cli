@@ -57,6 +57,34 @@ export interface Approval {
   resolvedAt?: string;
 }
 
+export interface FileTreeEntry {
+  path: string;
+  type: 'file' | 'dir';
+  size?: number;
+}
+
+export interface FilePreview {
+  path: string;
+  content: string;
+  size: number;
+  truncated: boolean;
+}
+
+// 与 agent-service 的变更日志一一对应；before/after 是写入前后的文本快照。
+export interface FileChange {
+  id: string;
+  taskId: string;
+  sessionId: string;
+  projectId: string;
+  tool: string;
+  path: string;
+  before: string | null;
+  after: string | null;
+  rollbackable: boolean;
+  createdAt: string;
+  rolledBackAt?: string;
+}
+
 export type ServiceEvent =
   | { type: 'text'; text: string }
   | { type: 'tool_start'; name: string; input: Record<string, unknown> }
@@ -66,6 +94,7 @@ export type ServiceEvent =
   | { type: 'approval_required'; approval: Approval }
   | { type: 'approval_resolved'; approval: Approval }
   | { type: 'task_status'; status: TaskStatus }
+  | { type: 'file_change'; change: { id: string; taskId: string; path: string; tool: string; status: 'applied' | 'rolled_back' } }
   | { type: 'done'; reason: string }
   | { type: 'error'; message: string };
 

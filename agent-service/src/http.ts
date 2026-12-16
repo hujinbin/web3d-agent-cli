@@ -4,6 +4,8 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import path from 'node:path';
 import { createSession, listSessions, readSession, saveSession } from '../../cli/src/session.js';
 import type { PermissionMode } from '../../cli/src/types.js';
+import { rollbackFile } from './changes.js';
+import { listProjectFiles, readProjectFile } from './files.js';
 import { cancelTask, decideApproval, startTask, type Emit, type ServiceEvent } from './runner.js';
 import { DesktopStore, type ApprovalDecision, type TaskRecord } from './store.js';
 
@@ -148,6 +150,22 @@ export function createHttpServer(store: DesktopStore): ReturnType<typeof createS
         return;
       }
 
+      if (request.method === 'GET' && parts[0] === 'api' && parts[1] === 'projects' && parts[3] === 'files') {
+        const project = store.findProject(parts[2] ?? '');
+        if (!project) { sendError(response, 404, '项目不存在'); return; }
+        sendJson(response, 200, await listProjectFiles(project.cwd));
+        return;
+      }
+
+      if (request.method === 'GET' && parts[0] === 'api' && parts[1] === 'projects' && parts[3] === 'file') {
+        const project = store.findProject(parts[2] ?? '');
+        if (!project) { sendError(response, 404, '项目不存在'); return; }
+        const filePath = url.searchParams.get('path') ?? '';
+        if (!filePath) { sendError(response, 400, 'path 不能为空'); return; }
+        sendJson(response, 200, await readProjectFile(project.cwd, filePath));
+        return;
+      }
+
       if (request.method === 'GET' && url.pathname === '/api/sessions') {
         const projectId = url.searchParams.get('projectId') ?? '';
         sendJson(response, 200, { sessions: store.snapshot().sessions.filter(item => !projectId || item.projectId === projectId) });
@@ -217,6 +235,38 @@ export function createHttpServer(store: DesktopStore): ReturnType<typeof createS
       if (request.method === 'POST' && parts[0] === 'api' && parts[1] === 'tasks' && parts[3] === 'cancel') {
         if (!cancelTask(store, emit, parts[2] ?? '')) { sendError(response, 409, '任务未在运行'); return; }
         sendJson(response, 200, { ok: true });
+        return;
+      }
+
+      if (request.method === 'GET' && parts[0] === 'api' && parts[1] === 'tasks' && parts[3] === 'changes') {
+        const taskId = parts[2] ?? '';
+        if (!store.findTask(taskId)) { sendError(response, 404, '任务不存在'); return; }
+        sendJson(response, 200, { changes: store.snapshot().changes.filter(item => item.taskId === taskId) });
+        return;
+      }
+
+      // 回滚由用户显式触发；仍要求快照完整且文件内容与写入结果一致。
+      if (request.method === 'POST' && parts[0] === 'api' && parts[1] === 'changes' && parts[3] === 'rollback') {
+        const change = store.findChange(parts[2] ?? '');
+        if (!change) { sendError(response, 404, '变更不存在'); return; }
+        if (change.rolledBackAt) { sendError(response, 409, '该变更已回滚'); return; }
+        if (!change.rollbackable) { sendError(response, 409, '变更快照不完整，无法安全回滚'); return; }
+        const task = store.findTask(change.taskId);
+        const session = task ? store.findSession(task.sessionId) : undefined;
+        const project = session ? store.findProject(session.projectId) : undefined;
+        if (!task || !session || !project) { sendError(response, 404, '变更所属项目不存在'); return; }
+        try {
+          await rollbackFile(await realpath(project.cwd), change);
+        } catch (error) {
+          sendError(response, 409, error instanceof Error ? error.message : String(error));
+          return;
+        }
+        await store.mutate(state => {
+          const record = state.findChange(change.id);
+          if (record) record.rolledBackAt = new Date().toISOString();
+        });
+        emit({ type: 'file_change', change: { id: change.id, taskId: change.taskId, path: change.path, tool: change.tool, status: 'rolled_back' }, taskId: change.taskId });
+        sendJson(response, 200, { change: store.findChange(change.id) });
         return;
       }
 

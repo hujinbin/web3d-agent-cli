@@ -1,8 +1,9 @@
 import { create } from 'zustand';
 import { api, subscribeTask } from './api';
-import type { Approval, Message, Project, Session, Task, TimedEvent } from './types';
+import { buildApprovalPreview, type ApprovalPreview } from './diff';
+import type { Approval, FileChange, FilePreview, FileTreeEntry, Message, Project, Session, Task, TimedEvent } from './types';
 
-type PreviewTab = 'web' | 'simulator' | 'terminal' | 'code';
+type PreviewTab = 'web' | 'simulator' | 'terminal' | 'files' | 'changes';
 type Decision = 'approve' | 'reject' | 'modify';
 
 interface WorkbenchState {
@@ -24,7 +25,16 @@ interface WorkbenchState {
   previewTab: PreviewTab;
   previewUrl: string;
   device: 'desktop' | 'tablet' | 'phone';
-  code: string;
+  files: FileTreeEntry[];
+  filesTruncated: boolean;
+  filesLoading: boolean;
+  selectedFilePath: string | null;
+  filePreview: FilePreview | null;
+  fileLoadError: string | null;
+  changes: FileChange[];
+  changeDetailId: string | null;
+  approvalPreviews: Record<string, ApprovalPreview>;
+  rollingBackId: string | null;
 
   initialize: () => Promise<void>;
   selectProject: (id: string) => Promise<void>;
@@ -38,7 +48,12 @@ interface WorkbenchState {
   setPreviewTab: (value: PreviewTab) => void;
   setPreviewUrl: (value: string) => void;
   setDevice: (value: 'desktop' | 'tablet' | 'phone') => void;
-  setCode: (value: string) => void;
+  loadFiles: () => Promise<void>;
+  openFile: (path: string) => Promise<void>;
+  closeFile: () => void;
+  loadChanges: (taskId?: string) => Promise<void>;
+  openChange: (id: string | null) => void;
+  rollbackChange: (id: string) => Promise<void>;
   send: () => Promise<void>;
   decide: (id: string, decision: Decision, comment?: string) => Promise<void>;
   cancel: () => Promise<void>;
@@ -49,6 +64,21 @@ let unsubscribe: (() => void) | null = null;
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+// 审批卡片里的写入预演：以磁盘现状为基线，推算工具执行后的内容。
+async function computeApprovalPreview(projectId: string, approval: Approval): Promise<ApprovalPreview | null> {
+  if (approval.kind !== 'write' || typeof approval.input.path !== 'string') return null;
+  try {
+    const file = await api.readProjectFile(projectId, approval.input.path);
+    return buildApprovalPreview(approval.tool, approval.input, file.content, file.truncated);
+  } catch (error) {
+    // 文件尚不存在即新建；其它读取失败不展示预演，避免给出错误基线。
+    if (error instanceof Error && error.message.includes('ENOENT')) {
+      return buildApprovalPreview(approval.tool, approval.input, null, false);
+    }
+    return null;
+  }
 }
 
 export const useWorkbench = create<WorkbenchState>((set, get) => ({
@@ -70,7 +100,16 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
   previewTab: 'web',
   previewUrl: 'about:blank',
   device: 'desktop',
-  code: '// 代码面板为本地草稿：接入 MCP 文件服务后可读写项目文件。\n',
+  files: [],
+  filesTruncated: false,
+  filesLoading: false,
+  selectedFilePath: null,
+  filePreview: null,
+  fileLoadError: null,
+  changes: [],
+  changeDetailId: null,
+  approvalPreviews: {},
+  rollingBackId: null,
 
   initialize: async () => {
     try {
@@ -82,19 +121,24 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
   },
 
   selectProject: async (id) => {
-    set({ currentProjectId: id, currentSessionId: null, messages: [], tasks: [], events: [] });
+    set({
+      currentProjectId: id, currentSessionId: null, messages: [], tasks: [], events: [],
+      files: [], filesTruncated: false, selectedFilePath: null, filePreview: null, changes: [], changeDetailId: null,
+    });
     try {
       const sessions = await api.listSessions(id);
       set({ sessions });
+      await get().loadFiles();
       if (sessions[0]) await get().selectSession(sessions[0].id);
     } catch (error) { set({ error: messageOf(error) }); }
   },
 
   selectSession: async (id) => {
-    set({ currentSessionId: id, events: [] });
+    set({ currentSessionId: id, events: [], changeDetailId: null });
     try {
       const [messages, tasks] = await Promise.all([api.listMessages(id), api.listTasks(id)]);
       set({ messages, tasks, running: tasks.some(task => task.status === 'running' || task.status === 'awaiting_approval') });
+      await get().loadChanges(tasks[0]?.id);
     } catch (error) { set({ error: messageOf(error) }); }
   },
 
@@ -126,11 +170,65 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
   setPreviewTab: (value) => set({ previewTab: value }),
   setPreviewUrl: (value) => set({ previewUrl: value }),
   setDevice: (value) => set({ device: value }),
-  setCode: (value) => set({ code: value }),
+
+  loadFiles: async () => {
+    const projectId = get().currentProjectId;
+    if (!projectId) return;
+    set({ filesLoading: true });
+    try {
+      const result = await api.listProjectFiles(projectId);
+      set({ files: result.entries, filesTruncated: result.truncated, filesLoading: false });
+    } catch (error) { set({ filesLoading: false, error: messageOf(error) }); }
+  },
+
+  openFile: async (path) => {
+    const projectId = get().currentProjectId;
+    if (!projectId) return;
+    set({ selectedFilePath: path, filePreview: null, fileLoadError: null });
+    try {
+      const preview = await api.readProjectFile(projectId, path);
+      if (get().selectedFilePath === path) set({ filePreview: preview });
+    } catch (error) {
+      if (get().selectedFilePath === path) set({ fileLoadError: messageOf(error) });
+    }
+  },
+
+  closeFile: () => set({ selectedFilePath: null, filePreview: null, fileLoadError: null }),
+
+  loadChanges: async (taskId) => {
+    const id = taskId ?? get().tasks[0]?.id;
+    if (!id || id === 'pending') { set({ changes: [] }); return; }
+    try { set({ changes: await api.listTaskChanges(id) }); }
+    catch (error) { set({ error: messageOf(error) }); }
+  },
+
+  openChange: (id) => set({ changeDetailId: id }),
+
+  rollbackChange: async (id) => {
+    if (get().rollingBackId) return;
+    set({ rollingBackId: id });
+    try {
+      const path = get().changes.find(item => item.id === id)?.path;
+      await api.rollbackChange(id);
+      await get().loadChanges();
+      await get().loadFiles();
+      if (path && path === get().selectedFilePath) await get().openFile(path);
+      set({ error: null });
+    } catch (error) { set({ error: messageOf(error) }); }
+    finally { set({ rollingBackId: null }); }
+  },
 
   refreshApprovals: async () => {
-    try { set({ approvals: await api.listApprovals() }); }
-    catch (error) { set({ error: messageOf(error) }); }
+    try {
+      const approvals = await api.listApprovals();
+      set({ approvals });
+      const pending = approvals.filter(item => item.status === 'pending' && item.kind === 'write');
+      const previews = await Promise.all(pending.map(async item => {
+        const projectId = get().tasks.find(task => task.id === item.taskId)?.projectId ?? get().currentProjectId;
+        return [item.id, projectId ? await computeApprovalPreview(projectId, item) : null] as const;
+      }));
+      set({ approvalPreviews: Object.fromEntries(previews.filter(([, value]) => value !== null) as [string, ApprovalPreview][]) });
+    } catch (error) { set({ error: messageOf(error) }); }
   },
 
   send: async () => {
@@ -150,12 +248,19 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
       unsubscribe = subscribeTask(taskId, 0, (event) => {
         set(state => ({ events: [...state.events, event].slice(-800) }));
         if (event.type === 'approval_required' || event.type === 'approval_resolved') void get().refreshApprovals();
+        if (event.type === 'file_change') {
+          void get().loadChanges(event.change.taskId);
+          void get().loadFiles();
+          if (event.change.path === get().selectedFilePath) void get().openFile(event.change.path);
+        }
         const finished = event.type === 'done' || event.type === 'error' ||
           (event.type === 'task_status' && ['completed', 'failed', 'cancelled'].includes(event.status));
         if (finished) {
           void (async () => {
             const [messages, tasks] = await Promise.all([api.listMessages(currentSessionId), api.listTasks(currentSessionId)]);
             set({ messages, tasks, running: tasks.some(task => task.status === 'running' || task.status === 'awaiting_approval') });
+            await get().loadFiles();
+            await get().loadChanges(tasks[0]?.id);
           })().catch(error => set({ error: messageOf(error) }));
           unsubscribe?.(); unsubscribe = null;
         }

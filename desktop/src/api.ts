@@ -1,4 +1,4 @@
-import type { Approval, Message, Project, Session, Task, TimedEvent } from './types';
+import type { Approval, FileChange, FilePreview, FileTreeEntry, Message, Project, Session, Task, TimedEvent } from './types';
 
 const BASE = (import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8787').replace(/\/+$/, '');
 
@@ -36,6 +36,14 @@ export const api = {
     (await request<{ messages: Message[] }>(`/api/sessions/${sessionId}/messages`)).messages,
   listTasks: async (sessionId: string) =>
     (await request<{ tasks: Task[] }>(`/api/tasks?sessionId=${encodeURIComponent(sessionId)}`)).tasks,
+  listProjectFiles: async (projectId: string) =>
+    await request<{ entries: FileTreeEntry[]; truncated: boolean }>(`/api/projects/${projectId}/files`),
+  readProjectFile: (projectId: string, path: string) =>
+    request<FilePreview>(`/api/projects/${projectId}/file?path=${encodeURIComponent(path)}`),
+  listTaskChanges: async (taskId: string) =>
+    (await request<{ changes: FileChange[] }>(`/api/tasks/${taskId}/changes`)).changes,
+  rollbackChange: (changeId: string) =>
+    request<{ change: FileChange }>(`/api/changes/${changeId}/rollback`, { method: 'POST', body: '{}' }),
   createTask: async (input: { sessionId: string; projectId: string; prompt: string; mode: string; demo: boolean }) =>
     (await request<{ taskId: string }>('/api/tasks', { method: 'POST', body: JSON.stringify(input) })).taskId,
   cancelTask: (taskId: string) => request<{ ok: boolean }>(`/api/tasks/${taskId}/cancel`, { method: 'POST' }),

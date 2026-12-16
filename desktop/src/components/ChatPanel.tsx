@@ -1,6 +1,30 @@
 import { useEffect, useRef } from 'react';
+import { diffLines, type ApprovalPreview } from '../diff';
 import { useWorkbench } from '../store';
 import type { Message, TimedEvent } from '../types';
+
+function PendingPreview({ preview }: { preview: ApprovalPreview }) {
+  const diff = diffLines(preview.before, preview.after);
+  const changed = diff.rows.filter(row => row.type !== 'context');
+  const rows = changed.slice(0, 8);
+  return (
+    <div className="pending-diff">
+      <div className="pending-head">
+        <code>{preview.path}</code>
+        {preview.note ? <span className="muted">{preview.note}</span> : null}
+        <span className="muted">{diff.approximate ? '变更过大' : `+${diff.added ?? 0} / −${diff.removed ?? 0}`}</span>
+      </div>
+      {rows.length ? (
+        <pre className="pending-rows">
+          {rows.map((row, index) => (
+            <span key={index} className={`diff-line ${row.type}`}>{row.type === 'add' ? '+' : '-'} {row.text}</span>
+          ))}
+        </pre>
+      ) : <p className="muted">写入后内容无变化</p>}
+      {changed.length > rows.length ? <span className="muted">另有 {changed.length - rows.length} 行变化，展开审批弹窗可查看完整 diff</span> : null}
+    </div>
+  );
+}
 
 function time(iso: string): string {
   return new Date(iso).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
@@ -55,7 +79,7 @@ function TaskCard({ events }: { events: TimedEvent[] }) {
 }
 
 export function ChatPanel() {
-  const { sessions, currentSessionId, messages, events, tasks, approvals, draft, mode, demo, running, error,
+  const { sessions, currentSessionId, messages, events, tasks, approvals, approvalPreviews, draft, mode, demo, running, error,
     setDraft, setMode, setDemo, send, cancel, decide } = useWorkbench();
   const scrollRef = useRef<HTMLDivElement>(null);
   const session = sessions.find(item => item.id === currentSessionId);
@@ -90,6 +114,7 @@ export function ChatPanel() {
               <strong>待人工确认 · {approval.tool}</strong>
               <p>{approval.kind === 'command' ? '即将执行命令，可能访问当前用户可访问的文件和网络。' : '即将修改项目文件。'}</p>
             </div>
+            {approvalPreviews[approval.id] ? <PendingPreview preview={approvalPreviews[approval.id]!} /> : null}
             <div className="approval-actions">
               <button className="primary" onClick={() => void decide(approval.id, 'approve')}>批准发布</button>
               <button onClick={() => void decide(approval.id, 'reject')}>拒绝</button>

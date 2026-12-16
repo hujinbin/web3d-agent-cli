@@ -39,6 +39,7 @@ export interface TaskRecord {
 export type ApprovalDecision = 'approve' | 'reject' | 'modify';
 
 export interface ApprovalRecord {
+
   id: string;
   taskId: string;
   sessionId: string;
@@ -51,13 +52,31 @@ export interface ApprovalRecord {
   resolvedAt?: string;
 }
 
+// 一次写入的文本快照；回滚依赖它与当前文件内容的一致性检查。
+export interface FileChangeRecord {
+  id: string;
+  taskId: string;
+  sessionId: string;
+  projectId: string;
+  tool: string;
+  path: string;
+  before: string | null;
+  after: string | null;
+  rollbackable: boolean;
+  createdAt: string;
+  rolledBackAt?: string;
+}
+
 interface RawState {
   version: 1;
   projects: ProjectRecord[];
   sessions: SessionRecord[];
   tasks: TaskRecord[];
   approvals: ApprovalRecord[];
+  changes: FileChangeRecord[];
 }
+
+export const MAX_CHANGES = 200;
 
 // 帮助方法挂在状态对象上，mutate 回调可以直接读写同一份内存状态；函数不进入 JSON。
 export interface DesktopState extends RawState {
@@ -65,10 +84,12 @@ export interface DesktopState extends RawState {
   createSession(projectId: string, title: string): SessionRecord;
   createTask(input: Pick<TaskRecord, 'sessionId' | 'projectId' | 'prompt' | 'mode' | 'demo' | 'depth'>): TaskRecord;
   createApproval(input: Pick<ApprovalRecord, 'taskId' | 'sessionId' | 'tool' | 'kind' | 'input'>): ApprovalRecord;
+  createChange(input: Pick<FileChangeRecord, 'taskId' | 'sessionId' | 'projectId' | 'tool' | 'path' | 'before' | 'after' | 'rollbackable'>): FileChangeRecord;
   findProject(id: string): ProjectRecord | undefined;
   findSession(id: string): SessionRecord | undefined;
   findTask(id: string): TaskRecord | undefined;
   findApproval(id: string): ApprovalRecord | undefined;
+  findChange(id: string): FileChangeRecord | undefined;
   pendingApprovals(): ApprovalRecord[];
 }
 
@@ -105,16 +126,24 @@ function attachHelpers(raw: RawState): DesktopState {
       this.approvals.unshift(approval);
       return approval;
     },
+    createChange(this: DesktopState, input: Pick<FileChangeRecord, 'taskId' | 'sessionId' | 'projectId' | 'tool' | 'path' | 'before' | 'after' | 'rollbackable'>): FileChangeRecord {
+      const change: FileChangeRecord = { ...input, id: randomUUID(), createdAt: new Date().toISOString() };
+      this.changes.unshift(change);
+      // 只保留最近的变更，避免状态文件随长任务无限增长。
+      if (this.changes.length > MAX_CHANGES) this.changes.length = MAX_CHANGES;
+      return change;
+    },
     findProject(this: DesktopState, id: string): ProjectRecord | undefined { return this.projects.find(item => item.id === id); },
     findSession(this: DesktopState, id: string): SessionRecord | undefined { return this.sessions.find(item => item.id === id); },
     findTask(this: DesktopState, id: string): TaskRecord | undefined { return this.tasks.find(item => item.id === id); },
     findApproval(this: DesktopState, id: string): ApprovalRecord | undefined { return this.approvals.find(item => item.id === id); },
+    findChange(this: DesktopState, id: string): FileChangeRecord | undefined { return this.changes.find(item => item.id === id); },
     pendingApprovals(this: DesktopState): ApprovalRecord[] { return this.approvals.filter(item => item.status === 'pending'); },
   });
 }
 
 function emptyState(): DesktopState {
-  return attachHelpers({ version: 1, projects: [], sessions: [], tasks: [], approvals: [] });
+  return attachHelpers({ version: 1, projects: [], sessions: [], tasks: [], approvals: [], changes: [] });
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -139,7 +168,13 @@ function validateState(value: unknown): DesktopState {
     isRecord(item) && typeof item.id === 'string' && ID.test(item.id) && typeof item.taskId === 'string' &&
     typeof item.sessionId === 'string' && typeof item.tool === 'string' && isRecord(item.input) &&
     typeof item.createdAt === 'string' && ['pending', 'approved', 'rejected', 'modified', 'cancelled'].includes(String(item.status)));
-  return attachHelpers({ version: 1, projects, sessions, tasks, approvals });
+  const changes = Array.isArray(value.changes) ? value.changes.filter((item): item is FileChangeRecord =>
+    isRecord(item) && typeof item.id === 'string' && ID.test(item.id) && typeof item.taskId === 'string' &&
+    typeof item.sessionId === 'string' && typeof item.projectId === 'string' && typeof item.tool === 'string' &&
+    typeof item.path === 'string' && typeof item.rollbackable === 'boolean' && typeof item.createdAt === 'string' &&
+    (item.before === null || typeof item.before === 'string') && (item.after === null || typeof item.after === 'string')
+  ).slice(0, MAX_CHANGES) : [];
+  return attachHelpers({ version: 1, projects, sessions, tasks, approvals, changes });
 }
 
 // 单进程内的桌面状态：CLI 会话正文仍由 src/session.ts 保存在目标项目中。
@@ -165,8 +200,8 @@ export class DesktopStore {
   }
 
   snapshot(): DesktopState {
-    const { version, projects, sessions, tasks, approvals } = this.state;
-    return attachHelpers(structuredClone({ version, projects, sessions, tasks, approvals }));
+    const { version, projects, sessions, tasks, approvals, changes } = this.state;
+    return attachHelpers(structuredClone({ version, projects, sessions, tasks, approvals, changes }));
   }
 
   async mutate<T>(change: (state: DesktopState) => T): Promise<T> {
@@ -186,9 +221,11 @@ export class DesktopStore {
   createSession(projectId: string, title: string): SessionRecord { return this.state.createSession(projectId, title); }
   createTask(input: Pick<TaskRecord, 'sessionId' | 'projectId' | 'prompt' | 'mode' | 'demo' | 'depth'>): TaskRecord { return this.state.createTask(input); }
   createApproval(input: Pick<ApprovalRecord, 'taskId' | 'sessionId' | 'tool' | 'kind' | 'input'>): ApprovalRecord { return this.state.createApproval(input); }
+  createChange(input: Pick<FileChangeRecord, 'taskId' | 'sessionId' | 'projectId' | 'tool' | 'path' | 'before' | 'after' | 'rollbackable'>): FileChangeRecord { return this.state.createChange(input); }
   findProject(id: string): ProjectRecord | undefined { return this.state.findProject(id); }
   findSession(id: string): SessionRecord | undefined { return this.state.findSession(id); }
   findTask(id: string): TaskRecord | undefined { return this.state.findTask(id); }
   findApproval(id: string): ApprovalRecord | undefined { return this.state.findApproval(id); }
+  findChange(id: string): FileChangeRecord | undefined { return this.state.findChange(id); }
   pendingApprovals(): ApprovalRecord[] { return this.state.pendingApprovals(); }
 }

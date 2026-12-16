@@ -230,9 +230,10 @@ code, pre { font-family: Consolas, Menlo, monospace; }
 .composer-foot span { margin-right: auto; color: var(--muted); font-size: 10px; }
 
 .preview-panel { display: flex; flex-direction: column; }
-.preview-tabs { display: flex; gap: 4px; }
-.preview-tabs button { border: 0; background: transparent; color: var(--muted); font-size: 12px; padding: 6px 10px; }
+.preview-tabs { display: flex; gap: 4px; overflow-x: auto; scrollbar-width: none; }
+.preview-tabs button { border: 0; background: transparent; color: var(--muted); font-size: 12px; padding: 6px 10px; white-space: nowrap; }
 .preview-tabs button.active { background: var(--surface-3); color: var(--text); border-radius: 8px; }
+.tab-badge { margin-left: 4px; background: var(--accent); color: #fff; font-size: 9px; padding: 1px 5px; border-radius: 999px; vertical-align: 1px; }
 .theme-toggle { font-size: 11px; padding: 4px 8px; }
 .preview-body { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 10px; gap: 8px; }
 .url-bar { display: flex; gap: 6px; }
@@ -252,7 +253,7 @@ code, pre { font-family: Consolas, Menlo, monospace; }
 .code-hint { color: #9fb0cc; font-size: 10px; padding: 6px 10px; background: #1a2335; }
 
 .modal-backdrop { position: fixed; inset: 0; background: rgba(18, 27, 44, .42); display: grid; place-items: center; z-index: 20; }
-.approval-modal { width: min(560px, 90vw); background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 18px; box-shadow: 0 20px 60px rgba(16, 26, 45, .25); }
+.approval-modal { width: min(720px, 92vw); background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 18px; box-shadow: 0 20px 60px rgba(16, 26, 45, .25); }
 .modal-head { display: flex; justify-content: space-between; gap: 12px; }
 .modal-head h3 { margin: 8px 0 4px; font-size: 17px; }
 .modal-head p { margin: 0 0 10px; color: var(--muted); font-size: 12px; }
@@ -261,3 +262,49 @@ code, pre { font-family: Consolas, Menlo, monospace; }
 .approval-input { max-height: 180px; overflow: auto; background: var(--surface-2); border: 1px solid var(--border); border-radius: 10px; padding: 10px; font-size: 11px; }
 .approval-modal textarea { width: 100%; min-height: 60px; margin-top: 10px; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+
+/* 文件树 / 变更 diff / 审批写入预演 */
+.muted { color: var(--muted); font-size: 10px; }
+.ghost { border: 0; background: transparent; color: var(--accent); font-size: 11px; padding: 2px 0; }
+.ghost:disabled { color: var(--muted); }
+.file-panel, .changes-panel, .change-detail { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 10px; gap: 8px; }
+.panel-toolbar { display: flex; align-items: center; gap: 8px; }
+.toolbar-path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--muted); }
+.toolbar-meta { font-size: 10px; color: var(--muted); }
+.panel-note { font-size: 10px; color: var(--muted); padding: 4px 2px; }
+.panel-error { font-size: 11px; color: var(--danger); padding: 4px 2px; }
+.panel-empty { margin: 0; padding: 16px 8px; }
+.tree-host { flex: 1; min-height: 0; overflow: auto; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-2); padding: 4px 0; }
+.tree-row { display: flex; align-items: center; gap: 4px; width: 100%; border: 0; background: transparent; color: var(--text); font-size: 11px; text-align: left; padding: 3px 8px; }
+.tree-row:hover { background: var(--surface-3); }
+.tree-row.selected { background: var(--accent-soft); color: var(--accent); }
+.tree-caret { width: 10px; color: var(--muted); font-size: 10px; }
+.tree-dir { font-weight: 600; }
+.tree-file { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tree-size { color: var(--muted); font-size: 9px; }
+.file-viewer, .diff-host { flex: 1; min-height: 0; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+.change-list { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 6px; }
+.change-row { text-align: left; width: 100%; border: 1px solid var(--border); background: var(--surface-2); border-radius: 10px; padding: 8px 10px; display: flex; flex-direction: column; gap: 4px; }
+.change-row:hover { border-color: var(--accent); }
+.change-row-main { display: flex; align-items: center; gap: 8px; }
+.change-path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
+.change-row-sub { display: flex; gap: 8px; color: var(--muted); font-size: 10px; }
+.change-chip { font-size: 9px; padding: 1px 6px; border-radius: 999px; white-space: nowrap; }
+.change-chip.ready { background: var(--accent-soft); color: var(--accent); }
+.change-chip.rolled { background: var(--surface-3); color: var(--muted); }
+.change-chip.locked { background: #fbe9d8; color: #a35c1c; }
+.change-meta { display: flex; align-items: center; gap: 8px; font-size: 10px; color: var(--text); }
+.change-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
+.change-actions button { font-size: 11px; }
+.pending-diff { margin: 0 0 10px; display: flex; flex-direction: column; gap: 4px; }
+.pending-head { display: flex; align-items: center; gap: 8px; font-size: 11px; }
+.pending-head code { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pending-rows { margin: 0; max-height: 140px; overflow: auto; background: #101828; border-radius: 8px; padding: 6px 8px; display: flex; flex-direction: column; gap: 1px; }
+.diff-line { font-size: 10px; line-height: 1.5; white-space: pre-wrap; word-break: break-all; }
+.diff-line.add { color: #7ee2a8; }
+.diff-line.del { color: #ff9b9b; }
+.approval-preview { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; }
+.approval-preview .diff-host { height: 260px; flex: none; }
+.approval-details { margin-bottom: 4px; }
+.approval-details summary { cursor: pointer; color: var(--muted); font-size: 11px; padding: 4px 0; }
+.approval-details[open] .approval-input { margin-top: 6px; }
