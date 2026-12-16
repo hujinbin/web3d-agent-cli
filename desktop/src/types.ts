@@ -73,6 +73,13 @@ export type TimedEvent = ServiceEvent & { taskId: string; seq: number; at: strin
 
 declare global {
   interface Window {
-    desktop?: { chooseDirectory(): Promise<string | null> };
+    desktop?: {
+      chooseDirectory(): Promise<string | null>;
+      windowControls?: {
+        minimize(): void;
+        toggleMaximize(): void;
+        close(): void;
+      };
+    };
   }
 }

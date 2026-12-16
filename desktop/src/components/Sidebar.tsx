@@ -37,7 +37,7 @@ export function Sidebar() {
   return (
     <aside className="sidebar">
       <nav className="rail">
-        <div className="rail-logo">SW</div>
+        <div className="rail-logo">V</div>
         {rail.map(item => (
           <button key={item.label} className={`rail-item ${active === item.label ? 'active' : ''}`} onClick={() => setActive(item.label)} title={item.label}>
             <span>{item.icon}</span>
