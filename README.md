@@ -406,6 +406,6 @@ npm run build:desktop
 
 本次挂载的 DSH 服务负责 Agent 循环、LLM、会话、投影、系统提示词和工具。终端可以通过批准后的命令运行目标项目自己的构建与测试。浏览器、WebGL 画面等验证以实际工具执行结果为准。
 
-CLI 源码位于 `cli/src/`，测试位于 `cli/tests/`，构建脚本位于 `cli/scripts/`；Agent 服务位于 `agent-service/src/`；桌面工作台位于 `desktop/`；网关位于 `spring-boot-agent-gateway/`。架构说明见 [docs/architecture.md](docs/architecture.md)，桌面工作台与网关的审批链路见 [docs/desktop-extension.md](docs/desktop-extension.md)。
+CLI 源码位于 `cli/src/`，测试位于 `cli/tests/`，构建脚本位于 `cli/scripts/`；Agent 服务位于 `agent-service/src/`；桌面工作台位于 `desktop/`；网关位于 `spring-boot-agent-gateway/`。架构说明见 [docs/architecture.md](docs/architecture.md)，桌面工作台与网关的审批链路见 [docs/desktop-extension.md](docs/desktop-extension.md)，产品能力规划与分期见 [docs/product-roadmap.md](docs/product-roadmap.md)。
 
 协议与领域规则参考：[Chat Completions API](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create)、[Three.js 资源清理](https://threejs.org/manual/#en/cleanup)、[FastAPI 异步边界](https://fastapi.tiangolo.com/async/)。
