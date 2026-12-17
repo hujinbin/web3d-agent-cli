@@ -44,6 +44,13 @@ export const api = {
     (await request<{ changes: FileChange[] }>(`/api/tasks/${taskId}/changes`)).changes,
   rollbackChange: (changeId: string) =>
     request<{ change: FileChange }>(`/api/changes/${changeId}/rollback`, { method: 'POST', body: '{}' }),
+  acceptChange: (changeId: string) =>
+    request<{ change: FileChange }>(`/api/changes/${changeId}/accept`, { method: 'POST', body: '{}' }),
+  acceptTaskChanges: (taskId: string) =>
+    request<{ accepted: string[] }>(`/api/tasks/${taskId}/changes/accept`, { method: 'POST', body: '{}' }),
+  rollbackTaskChanges: (taskId: string) =>
+    request<{ rolledBack: string[]; failed: Array<{ id: string; path: string; error: string }> }>(
+      `/api/tasks/${taskId}/changes/rollback`, { method: 'POST', body: '{}' }),
   createTask: async (input: { sessionId: string; projectId: string; prompt: string; mode: string; demo: boolean }) =>
     (await request<{ taskId: string }>('/api/tasks', { method: 'POST', body: JSON.stringify(input) })).taskId,
   cancelTask: (taskId: string) => request<{ ok: boolean }>(`/api/tasks/${taskId}/cancel`, { method: 'POST' }),

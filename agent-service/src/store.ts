@@ -64,6 +64,7 @@ export interface FileChangeRecord {
   after: string | null;
   rollbackable: boolean;
   createdAt: string;
+  acceptedAt?: string;
   rolledBackAt?: string;
 }
 

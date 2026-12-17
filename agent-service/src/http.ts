@@ -4,7 +4,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import path from 'node:path';
 import { createSession, listSessions, readSession, saveSession } from '../../cli/src/session.js';
 import type { PermissionMode } from '../../cli/src/types.js';
-import { rollbackFile } from './changes.js';
+import { acceptableChange, rollbackChangeBatch, rollbackFile } from './changes.js';
 import { listProjectFiles, readProjectFile } from './files.js';
 import { cancelTask, decideApproval, startTask, type Emit, type ServiceEvent } from './runner.js';
 import { DesktopStore, type ApprovalDecision, type TaskRecord } from './store.js';
@@ -263,10 +263,75 @@ export function createHttpServer(store: DesktopStore): ReturnType<typeof createS
         }
         await store.mutate(state => {
           const record = state.findChange(change.id);
-          if (record) record.rolledBackAt = new Date().toISOString();
+          if (record) {
+            record.rolledBackAt = new Date().toISOString();
+            // 回滚后该写入已撤销，此前的接受状态随之失效。
+            record.acceptedAt = undefined;
+          }
         });
         emit({ type: 'file_change', change: { id: change.id, taskId: change.taskId, path: change.path, tool: change.tool, status: 'rolled_back' }, taskId: change.taskId });
         sendJson(response, 200, { change: store.findChange(change.id) });
+        return;
+      }
+
+      // 接受表示用户确认保留写入结果，只记录状态，不改动文件。
+      if (request.method === 'POST' && parts[0] === 'api' && parts[1] === 'changes' && parts[3] === 'accept') {
+        const change = store.findChange(parts[2] ?? '');
+        if (!change) { sendError(response, 404, '变更不存在'); return; }
+        if (change.rolledBackAt) { sendError(response, 409, '该变更已回滚，不能再接受'); return; }
+        if (acceptableChange(change)) {
+          await store.mutate(state => {
+            const record = state.findChange(change.id);
+            if (record) record.acceptedAt = new Date().toISOString();
+          });
+          emit({ type: 'file_change', change: { id: change.id, taskId: change.taskId, path: change.path, tool: change.tool, status: 'accepted' }, taskId: change.taskId });
+        }
+        sendJson(response, 200, { change: store.findChange(change.id) });
+        return;
+      }
+
+      // 批量回滚：按写入时间倒序处理该任务尚未回滚的变更，遇冲突即停止并返回失败项。
+      if (request.method === 'POST' && parts[0] === 'api' && parts[1] === 'tasks' && parts[3] === 'changes' && parts[4] === 'rollback') {
+        const task = store.findTask(parts[2] ?? '');
+        const session = task ? store.findSession(task.sessionId) : undefined;
+        const project = session ? store.findProject(session.projectId) : undefined;
+        if (!task || !session || !project) { sendError(response, 404, '任务或所属项目不存在'); return; }
+        const pending = store.snapshot().changes.filter(item => item.taskId === task.id && !item.rolledBackAt);
+        if (!pending.length) { sendError(response, 409, '没有可回滚的变更'); return; }
+        const outcome = await rollbackChangeBatch(await realpath(project.cwd), pending);
+        const rolledAt = new Date().toISOString();
+        await store.mutate(state => {
+          for (const id of outcome.rolledBack) {
+            const record = state.findChange(id);
+            if (record) { record.rolledBackAt = rolledAt; record.acceptedAt = undefined; }
+          }
+        });
+        for (const id of outcome.rolledBack) {
+          const record = store.findChange(id);
+          if (record) emit({ type: 'file_change', change: { id, taskId: record.taskId, path: record.path, tool: record.tool, status: 'rolled_back' }, taskId: record.taskId });
+        }
+        sendJson(response, 200, outcome);
+        return;
+      }
+
+      // 批量接受：只标记尚未回滚、尚未接受的变更，重复调用不会再产生事件。
+      if (request.method === 'POST' && parts[0] === 'api' && parts[1] === 'tasks' && parts[3] === 'changes' && parts[4] === 'accept') {
+        const task = store.findTask(parts[2] ?? '');
+        if (!task) { sendError(response, 404, '任务不存在'); return; }
+        const accepted: string[] = [];
+        await store.mutate(state => {
+          const now = new Date().toISOString();
+          for (const record of state.changes) {
+            if (record.taskId !== task.id || !acceptableChange(record)) continue;
+            record.acceptedAt = now;
+            accepted.push(record.id);
+          }
+        });
+        for (const id of accepted) {
+          const record = store.findChange(id);
+          if (record) emit({ type: 'file_change', change: { id, taskId: record.taskId, path: record.path, tool: record.tool, status: 'accepted' }, taskId: record.taskId });
+        }
+        sendJson(response, 200, { accepted });
         return;
       }
 

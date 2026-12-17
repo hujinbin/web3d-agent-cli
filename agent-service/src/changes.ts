@@ -76,6 +76,46 @@ async function writeAtomic(target: string, content: string): Promise<void> {
   }
 }
 
+export interface BatchChange {
+  id: string;
+  path: string;
+  before: string | null;
+  after: string | null;
+  rollbackable: boolean;
+  createdAt: string;
+}
+
+export interface RollbackOutcome {
+  rolledBack: string[];
+  failed: { id: string; path: string; error: string }[];
+}
+
+// 接受只记录用户确认状态；已回滚的变更不可再接受，重复接受保持幂等。
+export function acceptableChange(change: { acceptedAt?: string; rolledBackAt?: string }): boolean {
+  return !change.rolledBackAt && !change.acceptedAt;
+}
+
+// 批量回滚按写入时间倒序执行，遇到冲突立即停止：后一次写入依赖前一次结果，
+// 中途继续只会留下顺序错乱的半途状态。
+export async function rollbackChangeBatch(root: string, changes: BatchChange[]): Promise<RollbackOutcome> {
+  const outcome: RollbackOutcome = { rolledBack: [], failed: [] };
+  const ordered = [...changes].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  for (const change of ordered) {
+    if (!change.rollbackable) {
+      outcome.failed.push({ id: change.id, path: change.path, error: '快照不完整，无法安全回滚' });
+      break;
+    }
+    try {
+      await rollbackFile(root, change);
+      outcome.rolledBack.push(change.id);
+    } catch (error) {
+      outcome.failed.push({ id: change.id, path: change.path, error: error instanceof Error ? error.message : String(error) });
+      break;
+    }
+  }
+  return outcome;
+}
+
 // 回滚只在文件内容仍等于写入结果时执行，避免覆盖用户或其它工具之后的改动。
 export async function rollbackFile(root: string, change: { path: string; before: string | null; after: string | null }): Promise<void> {
   const target = await resolveInWorkspace(root, change.path);

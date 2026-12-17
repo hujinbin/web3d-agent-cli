@@ -84,7 +84,7 @@ export function PreviewPanel() {
             { id: 'simulator', label: '模拟器' },
             { id: 'terminal', label: '终端' },
             { id: 'files', label: '文件' },
-            { id: 'changes', label: '变更', badge: changes.filter(item => !item.rolledBackAt).length },
+            { id: 'changes', label: '变更', badge: changes.filter(item => !item.rolledBackAt && !item.acceptedAt).length },
           ] as const).map(tab => (
             <button key={tab.id} className={previewTab === tab.id ? 'active' : ''} onClick={() => setPreviewTab(tab.id)}>
               {tab.label}

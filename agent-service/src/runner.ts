@@ -17,7 +17,7 @@ export type ServiceEvent =
   | { type: 'approval_required'; approval: ApprovalRecord }
   | { type: 'approval_resolved'; approval: ApprovalRecord }
   | { type: 'task_status'; status: TaskStatus }
-  | { type: 'file_change'; change: { id: string; taskId: string; path: string; tool: string; status: 'applied' | 'rolled_back' } }
+  | { type: 'file_change'; change: { id: string; taskId: string; path: string; tool: string; status: 'applied' | 'accepted' | 'rolled_back' } }
   | { type: 'done'; reason: string }
   | { type: 'error'; message: string };
 

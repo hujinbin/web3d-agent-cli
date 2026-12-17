@@ -6,7 +6,7 @@ import path from 'node:path';
 import { createTools } from '../src/tools/index.js';
 import type { ToolContext } from '../src/types.js';
 import { listProjectFiles, readProjectFile, MAX_PREVIEW_BYTES } from '../../agent-service/src/files.js';
-import { rollbackFile, withChangeJournal, type FileSnapshot } from '../../agent-service/src/changes.js';
+import { acceptableChange, rollbackChangeBatch, rollbackFile, withChangeJournal, type BatchChange, type FileSnapshot } from '../../agent-service/src/changes.js';
 
 const temporary: string[] = [];
 afterEach(async () => { await Promise.all(temporary.splice(0).map(directory => fs.rm(directory, { recursive: true, force: true }))); });
@@ -102,4 +102,48 @@ test('只包装写工具，读工具保持原对象', async () => {
   assert.equal(toolOf(tools, 'read_file'), toolOf(base, 'read_file'));
   assert.notEqual(toolOf(tools, 'write_file'), toolOf(base, 'write_file'));
   assert.notEqual(toolOf(tools, 'edit_file'), toolOf(base, 'edit_file'));
+});
+
+// 同一文件连续写入时，batch 记录的时间戳决定回滚顺序；倒序才能逐层还原。
+function sceneBatch(): BatchChange[] {
+  return [
+    { id: 'first', path: 'scene.ts', before: 'const size = 1;', after: 'const size = 2;', rollbackable: true, createdAt: '2026-01-01T00:00:01.000Z' },
+    { id: 'second', path: 'scene.ts', before: 'const size = 2;', after: 'const size = 3;', rollbackable: true, createdAt: '2026-01-01T00:00:02.000Z' },
+  ];
+}
+
+test('批量回滚按写入时间倒序执行，逐层还原同一文件', async () => {
+  const context = await setup();
+  await fs.writeFile(path.join(context.cwd, 'scene.ts'), 'const size = 3;');
+  const outcome = await rollbackChangeBatch(context.cwd, sceneBatch());
+  assert.deepEqual(outcome.rolledBack, ['second', 'first']);
+  assert.deepEqual(outcome.failed, []);
+  assert.equal(await fs.readFile(path.join(context.cwd, 'scene.ts'), 'utf8'), 'const size = 1;');
+});
+
+test('批量回滚遇到冲突立即停止，保留更早变更的现场', async () => {
+  const context = await setup();
+  await fs.writeFile(path.join(context.cwd, 'scene.ts'), 'const size = 4;');
+  const outcome = await rollbackChangeBatch(context.cwd, sceneBatch());
+  assert.deepEqual(outcome.rolledBack, []);
+  assert.equal(outcome.failed.length, 1);
+  assert.equal(outcome.failed[0]?.id, 'second');
+  assert.match(outcome.failed[0]?.error ?? '', /已被后续修改/);
+  // 冲突后不应继续回滚更早的记录，文件保持用户改动。
+  assert.equal(await fs.readFile(path.join(context.cwd, 'scene.ts'), 'utf8'), 'const size = 4;');
+});
+
+test('快照不完整的变更阻断批量回滚', async () => {
+  const context = await setup();
+  const outcome = await rollbackChangeBatch(context.cwd, [
+    { id: 'big', path: 'big.ts', before: null, after: 'x', rollbackable: false, createdAt: '2026-01-01T00:00:01.000Z' },
+  ]);
+  assert.deepEqual(outcome.rolledBack, []);
+  assert.match(outcome.failed[0]?.error ?? '', /快照不完整/);
+});
+
+test('接受状态幂等，已回滚的变更不可再接受', () => {
+  assert.equal(acceptableChange({}), true);
+  assert.equal(acceptableChange({ acceptedAt: '2026-01-01T00:00:00.000Z' }), false);
+  assert.equal(acceptableChange({ rolledBackAt: '2026-01-01T00:00:00.000Z' }), false);
 });

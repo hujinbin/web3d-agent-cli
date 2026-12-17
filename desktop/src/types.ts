@@ -82,6 +82,7 @@ export interface FileChange {
   after: string | null;
   rollbackable: boolean;
   createdAt: string;
+  acceptedAt?: string;
   rolledBackAt?: string;
 }
 
@@ -94,7 +95,7 @@ export type ServiceEvent =
   | { type: 'approval_required'; approval: Approval }
   | { type: 'approval_resolved'; approval: Approval }
   | { type: 'task_status'; status: TaskStatus }
-  | { type: 'file_change'; change: { id: string; taskId: string; path: string; tool: string; status: 'applied' | 'rolled_back' } }
+  | { type: 'file_change'; change: { id: string; taskId: string; path: string; tool: string; status: 'applied' | 'accepted' | 'rolled_back' } }
   | { type: 'done'; reason: string }
   | { type: 'error'; message: string };
 

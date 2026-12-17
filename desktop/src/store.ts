@@ -34,7 +34,8 @@ interface WorkbenchState {
   changes: FileChange[];
   changeDetailId: string | null;
   approvalPreviews: Record<string, ApprovalPreview>;
-  rollingBackId: string | null;
+  changeBusyId: string | null;
+  changeBatch: 'accept' | 'rollback' | null;
 
   initialize: () => Promise<void>;
   selectProject: (id: string) => Promise<void>;
@@ -54,6 +55,9 @@ interface WorkbenchState {
   loadChanges: (taskId?: string) => Promise<void>;
   openChange: (id: string | null) => void;
   rollbackChange: (id: string) => Promise<void>;
+  acceptChange: (id: string) => Promise<void>;
+  acceptAllChanges: () => Promise<void>;
+  rollbackAllChanges: () => Promise<void>;
   send: () => Promise<void>;
   decide: (id: string, decision: Decision, comment?: string) => Promise<void>;
   cancel: () => Promise<void>;
@@ -109,7 +113,8 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
   changes: [],
   changeDetailId: null,
   approvalPreviews: {},
-  rollingBackId: null,
+  changeBusyId: null,
+  changeBatch: null,
 
   initialize: async () => {
     try {
@@ -205,8 +210,8 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
   openChange: (id) => set({ changeDetailId: id }),
 
   rollbackChange: async (id) => {
-    if (get().rollingBackId) return;
-    set({ rollingBackId: id });
+    if (get().changeBusyId || get().changeBatch) return;
+    set({ changeBusyId: id });
     try {
       const path = get().changes.find(item => item.id === id)?.path;
       await api.rollbackChange(id);
@@ -215,7 +220,48 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
       if (path && path === get().selectedFilePath) await get().openFile(path);
       set({ error: null });
     } catch (error) { set({ error: messageOf(error) }); }
-    finally { set({ rollingBackId: null }); }
+    finally { set({ changeBusyId: null }); }
+  },
+
+  acceptChange: async (id) => {
+    if (get().changeBusyId || get().changeBatch) return;
+    set({ changeBusyId: id });
+    try {
+      await api.acceptChange(id);
+      await get().loadChanges();
+      set({ error: null });
+    } catch (error) { set({ error: messageOf(error) }); }
+    finally { set({ changeBusyId: null }); }
+  },
+
+  acceptAllChanges: async () => {
+    const taskId = get().tasks[0]?.id;
+    if (!taskId || taskId === 'pending' || get().changeBusyId || get().changeBatch) return;
+    set({ changeBatch: 'accept' });
+    try {
+      await api.acceptTaskChanges(taskId);
+      await get().loadChanges(taskId);
+      set({ error: null });
+    } catch (error) { set({ error: messageOf(error) }); }
+    finally { set({ changeBatch: null }); }
+  },
+
+  rollbackAllChanges: async () => {
+    const taskId = get().tasks[0]?.id;
+    if (!taskId || taskId === 'pending' || get().changeBusyId || get().changeBatch) return;
+    set({ changeBatch: 'rollback' });
+    try {
+      const outcome = await api.rollbackTaskChanges(taskId);
+      await get().loadChanges(taskId);
+      await get().loadFiles();
+      const preview = get().filePreview;
+      if (preview) await get().openFile(preview.path);
+      // 中途冲突时服务端已停止，剩余变更仍保持待处理，需要用户逐个确认。
+      set({ error: outcome.failed.length
+        ? `已回滚 ${outcome.rolledBack.length} 个，失败 ${outcome.failed.length} 个：${outcome.failed.map(item => `${item.path}（${item.error}）`).join('；')}`
+        : null });
+    } catch (error) { set({ error: messageOf(error) }); }
+    finally { set({ changeBatch: null }); }
   },
 
   refreshApprovals: async () => {

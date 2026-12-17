@@ -25,18 +25,30 @@ function statsOf(change: FileChange): string {
   return value;
 }
 
+function isPending(change: FileChange): boolean {
+  return !change.rolledBackAt && !change.acceptedAt;
+}
+
+// 接受只是确认状态，回滚仍是撤销手段；已接受但未回滚的变更保留回滚入口。
+function canRollback(change: FileChange): boolean {
+  return !change.rolledBackAt && change.rollbackable;
+}
+
 function StatusChip({ change }: { change: FileChange }) {
   if (change.rolledBackAt) return <span className="change-chip rolled">已回滚</span>;
-  return <span className={`change-chip ${change.rollbackable ? 'ready' : 'locked'}`}>{change.rollbackable ? '可回滚' : '仅记录'}</span>;
+  if (change.acceptedAt) return <span className="change-chip accepted">已接受</span>;
+  return <span className={`change-chip ${change.rollbackable ? 'ready' : 'locked'}`}>{change.rollbackable ? '待处理' : '仅记录'}</span>;
 }
 
 function ChangeDetail({ change }: { change: FileChange }) {
   const openChange = useWorkbench(state => state.openChange);
   const rollbackChange = useWorkbench(state => state.rollbackChange);
-  const rollingBackId = useWorkbench(state => state.rollingBackId);
-  const rolledBack = Boolean(change.rolledBackAt);
-  return (
-    <div className="change-detail">
+  const acceptChange = useWorkbench(state => state.acceptChange);
+  const busyId = useWorkbench(state => state.changeBusyId);
+  const batch = useWorkbench(state => state.changeBatch);
+  const pending = isPending(change);
+  const blocked = busyId !== null || batch !== null;
+  return (    <div className="change-detail">
       <div className="panel-toolbar">
         <button className="ghost" onClick={() => openChange(null)}>← 变更列表</button>
         <span className="toolbar-path" title={change.path}>{change.path}</span>
@@ -65,15 +77,20 @@ function ChangeDetail({ change }: { change: FileChange }) {
         />
       </div>
       <div className="change-actions">
+        {pending ? (
+          <button className="ghost" disabled={blocked} onClick={() => void acceptChange(change.id)}>
+            {busyId === change.id ? '处理中…' : '接受变更'}
+          </button>
+        ) : null}
         {change.rollbackable ? (
           <button
             className="danger"
-            disabled={rolledBack || rollingBackId === change.id}
+            disabled={!canRollback(change) || blocked}
             onClick={() => {
               if (window.confirm(`将 ${change.path} 恢复为写入前内容？仅当文件未被其它修改时才执行。`)) void rollbackChange(change.id);
             }}
           >
-            {rolledBack ? '已回滚' : rollingBackId === change.id ? '回滚中…' : '回滚此文件'}
+            {change.rolledBackAt ? '已回滚' : busyId === change.id ? '处理中…' : '回滚此文件'}
           </button>
         ) : <span className="muted">快照超出上限，仅保留预览，不支持回滚</span>}
       </div>
@@ -86,30 +103,74 @@ export function ChangesPanel() {
   const changeDetailId = useWorkbench(state => state.changeDetailId);
   const openChange = useWorkbench(state => state.openChange);
   const loadChanges = useWorkbench(state => state.loadChanges);
+  const acceptChange = useWorkbench(state => state.acceptChange);
+  const rollbackChange = useWorkbench(state => state.rollbackChange);
+  const acceptAllChanges = useWorkbench(state => state.acceptAllChanges);
+  const rollbackAllChanges = useWorkbench(state => state.rollbackAllChanges);
+  const busyId = useWorkbench(state => state.changeBusyId);
+  const batch = useWorkbench(state => state.changeBatch);
   const detail = changes.find(item => item.id === changeDetailId);
+  const pending = changes.filter(isPending);
+  const rollbackable = changes.filter(canRollback).length;
+  const blocked = busyId !== null || batch !== null;
 
   if (detail) return <ChangeDetail change={detail} />;
 
   return (
     <div className="changes-panel">
       <div className="panel-toolbar">
-        <span className="toolbar-path">最近任务变更 · {changes.length} 个文件</span>
-        <button className="ghost" onClick={() => void loadChanges()}>刷新</button>
+        <span className="toolbar-path">最近任务变更 · {changes.length} 个文件 · {pending.length} 待处理</span>
+        <button
+          className="ghost"
+          disabled={blocked || !pending.length}
+          onClick={() => {
+            if (window.confirm(`接受全部 ${pending.length} 个变更？接受只记录确认状态，文件保持 Agent 写入结果。`)) void acceptAllChanges();
+          }}
+        >
+          {batch === 'accept' ? '接受中…' : '全部接受'}
+        </button>
+        <button
+          className="ghost"
+          disabled={blocked || !rollbackable}
+          onClick={() => {
+            if (window.confirm(`按写入时间倒序回滚 ${rollbackable} 个变更（含已接受）？遇到冲突会立即停止。`)) void rollbackAllChanges();
+          }}
+        >
+          {batch === 'rollback' ? '回滚中…' : '全部回滚'}
+        </button>
+        <button className="ghost" disabled={batch !== null} onClick={() => void loadChanges()}>刷新</button>
       </div>
       {changes.length ? (
         <div className="change-list">
-          {changes.map(change => (
-            <button key={change.id} className="change-row" onClick={() => openChange(change.id)}>
-              <div className="change-row-main">
-                <code className="change-path">{change.path}</code>
-                <StatusChip change={change} />
+          {changes.map(change => {
+            const pendingItem = isPending(change);
+            return (
+              <div key={change.id} className="change-row">
+                <button className="change-row-open" onClick={() => openChange(change.id)}>
+                  <div className="change-row-main">
+                    <code className="change-path">{change.path}</code>
+                    <StatusChip change={change} />
+                  </div>
+                  <div className="change-row-sub">
+                    <span>{change.tool}</span>
+                    <span>{statsOf(change)}</span>
+                  </div>
+                </button>
+                <div className="change-row-actions">
+                  <button className="ghost" disabled={!pendingItem || blocked} onClick={() => void acceptChange(change.id)}>接受</button>
+                  <button
+                    className="ghost danger-text"
+                    disabled={!canRollback(change) || blocked}
+                    onClick={() => {
+                      if (window.confirm(`将 ${change.path} 恢复为写入前内容？`)) void rollbackChange(change.id);
+                    }}
+                  >
+                    {busyId === change.id && batch === null ? '处理中…' : '回滚'}
+                  </button>
+                </div>
               </div>
-              <div className="change-row-sub">
-                <span>{change.tool}</span>
-                <span>{statsOf(change)}</span>
-              </div>
-            </button>
-          ))}
+            );
+          })}
         </div>
       ) : <p className="empty panel-empty">当前任务还没有文件变更。Agent 写入文件后会在这里生成 diff。</p>}
     </div>
