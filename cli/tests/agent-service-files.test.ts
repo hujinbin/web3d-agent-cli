@@ -5,8 +5,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { createTools } from '../src/tools/index.js';
 import type { ToolContext } from '../src/types.js';
+import type { AddressInfo } from 'node:net';
 import { listProjectFiles, readProjectFile, MAX_PREVIEW_BYTES } from '../../agent-service/src/files.js';
-import { acceptableChange, rollbackChangeBatch, rollbackFile, withChangeJournal, type BatchChange, type FileSnapshot } from '../../agent-service/src/changes.js';
+import { acceptableChange, changeStatus, groupChangesByFile, rollbackChangeBatch, rollbackFile, withChangeJournal, type BatchChange, type FileSnapshot } from '../../agent-service/src/changes.js';
+import { createHttpServer } from '../../agent-service/src/http.js';
+import { DesktopStore } from '../../agent-service/src/store.js';
 
 const temporary: string[] = [];
 afterEach(async () => { await Promise.all(temporary.splice(0).map(directory => fs.rm(directory, { recursive: true, force: true }))); });
@@ -146,4 +149,135 @@ test('接受状态幂等，已回滚的变更不可再接受', () => {
   assert.equal(acceptableChange({}), true);
   assert.equal(acceptableChange({ acceptedAt: '2026-01-01T00:00:00.000Z' }), false);
   assert.equal(acceptableChange({ rolledBackAt: '2026-01-01T00:00:00.000Z' }), false);
+});
+
+test('变更状态按回滚优先于接受，禁止状态组合归为已回滚', () => {
+  assert.equal(changeStatus({}), 'pending');
+  assert.equal(changeStatus({ acceptedAt: '2026-01-01T00:00:00.000Z' }), 'accepted');
+  assert.equal(changeStatus({ rolledBackAt: '2026-01-01T00:00:00.000Z' }), 'rolled_back');
+  assert.equal(changeStatus({ acceptedAt: '2026-01-01T00:00:00.000Z', rolledBackAt: '2026-01-01T00:00:02.000Z' }), 'rolled_back');
+});
+
+test('跨任务变更按文件分组，组按最新写入倒序并支持状态筛选', () => {
+  const changes = [
+    { id: 'c4', path: 'src/b.ts', createdAt: '2026-01-01T00:00:04.000Z', acceptedAt: '2026-01-01T00:00:05.000Z' },
+    { id: 'c3', path: 'src/a.ts', createdAt: '2026-01-01T00:00:03.000Z' },
+    { id: 'c2', path: 'src/a.ts', createdAt: '2026-01-01T00:00:02.000Z', rolledBackAt: '2026-01-01T00:00:06.000Z' },
+    { id: 'c1', path: 'src/a.ts', createdAt: '2026-01-01T00:00:01.000Z' },
+  ];
+  const all = groupChangesByFile(changes);
+  // src/b.ts 最新写入 c4 晚于 src/a.ts 的 c3，因此排在前面；组内保持最新在前。
+  assert.deepEqual(all.map(group => group.path), ['src/b.ts', 'src/a.ts']);
+  assert.deepEqual(all[1]?.changes.map(item => item.id), ['c3', 'c2', 'c1']);
+  assert.deepEqual([all[1]?.pending, all[1]?.accepted, all[1]?.rolledBack], [2, 0, 1]);
+  assert.deepEqual([all[0]?.pending, all[0]?.accepted, all[0]?.rolledBack], [0, 1, 0]);
+
+  const pendingOnly = groupChangesByFile(changes, 'pending');
+  assert.deepEqual(pendingOnly.map(group => group.path), ['src/a.ts']);
+  assert.deepEqual(pendingOnly[0]?.changes.map(item => item.id), ['c3', 'c1']);
+  assert.deepEqual(groupChangesByFile(changes, 'accepted')[0]?.changes.map(item => item.id), ['c4']);
+  assert.deepEqual(groupChangesByFile(changes, 'rolled_back')[0]?.changes.map(item => item.id), ['c2']);
+});
+
+test('项目级变更接口跨任务聚合，按文件接受与回滚保持时间倒序与冲突停止', async () => {
+  const cwd = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'verin-project-changes-')));
+  temporary.push(cwd);
+  await fs.writeFile(path.join(cwd, 'scene.ts'), 'const size = 3;');
+  await fs.writeFile(path.join(cwd, 'extra.ts'), 'export const extra = 1;');
+
+  const previousData = process.env.WEB3D_AGENT_SERVICE_DATA;
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'verin-project-state-'));
+  temporary.push(dataDir);
+  process.env.WEB3D_AGENT_SERVICE_DATA = dataDir;
+  const store = new DesktopStore();
+  await store.load();
+
+  let projectId = '';
+  let firstChangeId = '';
+  let secondChangeId = '';
+  let extraChangeId = '';
+  await store.mutate(state => {
+    const project = state.createProject('demo', cwd);
+    projectId = project.id;
+    const session = state.createSession(project.id, '会话');
+    const firstTask = state.createTask({ sessionId: session.id, projectId: project.id, prompt: '第一次写入', mode: 'ask', demo: true, depth: 0 });
+    const secondTask = state.createTask({ sessionId: session.id, projectId: project.id, prompt: '第二次写入', mode: 'ask', demo: true, depth: 0 });
+    // 两次写入分别属于不同任务，且在同一文件上连续修改。
+    const first = state.createChange({
+      taskId: firstTask.id, sessionId: session.id, projectId: project.id, tool: 'edit_file',
+      path: 'scene.ts', before: 'const size = 1;', after: 'const size = 2;', rollbackable: true,
+    });
+    first.createdAt = '2026-01-01T00:00:01.000Z';
+    const second = state.createChange({
+      taskId: secondTask.id, sessionId: session.id, projectId: project.id, tool: 'edit_file',
+      path: 'scene.ts', before: 'const size = 2;', after: 'const size = 3;', rollbackable: true,
+    });
+    second.createdAt = '2026-01-01T00:00:02.000Z';
+    const extra = state.createChange({
+      taskId: secondTask.id, sessionId: session.id, projectId: project.id, tool: 'write_file',
+      path: 'extra.ts', before: 'export const extra = 0;', after: 'export const extra = 1;', rollbackable: true,
+    });
+    extra.createdAt = '2026-01-01T00:00:03.000Z';
+    firstChangeId = first.id;
+    secondChangeId = second.id;
+    extraChangeId = extra.id;
+  });
+
+  const server = createHttpServer(store);
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  try {
+    const listResponse = await fetch(`${base}/api/projects/${projectId}/changes`);
+    assert.equal(listResponse.status, 200);
+    const listed = await listResponse.json() as {
+      changes: Array<{ id: string }>;
+      files: Array<{ path: string; pending: number; accepted: number; rolledBack: number; changes: Array<{ id: string }> }>;
+    };
+    assert.deepEqual(listed.files.map(group => group.path), ['extra.ts', 'scene.ts']);
+    assert.equal(listed.files[1]?.pending, 2);
+    assert.deepEqual(listed.files[1]?.changes.map(item => item.id), [secondChangeId, firstChangeId]);
+
+    const badStatus = await fetch(`${base}/api/projects/${projectId}/changes?status=done`);
+    assert.equal(badStatus.status, 400);
+
+    // 按文件接受只影响目标文件，其余变更保持待处理。
+    const acceptResponse = await fetch(`${base}/api/projects/${projectId}/changes/accept`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: 'extra.ts' }),
+    });
+    assert.deepEqual((await acceptResponse.json() as { accepted: string[] }).accepted, [extraChangeId]);
+    const acceptedOnly = await (await fetch(`${base}/api/projects/${projectId}/changes?status=accepted`)).json() as {
+      changes: Array<{ id: string }>; files: Array<{ path: string; pending: number }>;
+    };
+    assert.deepEqual(acceptedOnly.changes.map(item => item.id), [extraChangeId]);
+    assert.equal(acceptedOnly.files[0]?.pending, 0);
+
+    const missingPath = await fetch(`${base}/api/projects/${projectId}/changes/rollback`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
+    });
+    assert.equal(missingPath.status, 400);
+
+    // 跨任务回滚同一文件：按写入时间倒序，先把 scene.ts 还原到 v1；extra.ts 不受影响。
+    const rollbackResponse = await fetch(`${base}/api/projects/${projectId}/changes/rollback`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: 'scene.ts' }),
+    });
+    assert.equal(rollbackResponse.status, 200);
+    assert.deepEqual(await rollbackResponse.json(), { rolledBack: [secondChangeId, firstChangeId], failed: [] });
+    assert.equal(await fs.readFile(path.join(cwd, 'scene.ts'), 'utf8'), 'const size = 1;');
+    assert.equal(await fs.readFile(path.join(cwd, 'extra.ts'), 'utf8'), 'export const extra = 1;');
+
+    const rolled = await (await fetch(`${base}/api/projects/${projectId}/changes?status=rolled_back`)).json() as {
+      files: Array<{ path: string; rolledBack: number }>;
+    };
+    assert.deepEqual(rolled.files.map(group => `${group.path}:${group.rolledBack}`), ['scene.ts:2']);
+
+    // 已全部回滚的文件再次回滚返回 409，避免无效文件操作。
+    const again = await fetch(`${base}/api/projects/${projectId}/changes/rollback`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: 'scene.ts' }),
+    });
+    assert.equal(again.status, 409);
+  } finally {
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    if (previousData === undefined) delete process.env.WEB3D_AGENT_SERVICE_DATA;
+    else process.env.WEB3D_AGENT_SERVICE_DATA = previousData;
+  }
 });

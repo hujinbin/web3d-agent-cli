@@ -86,6 +86,20 @@ export interface FileChange {
   rolledBackAt?: string;
 }
 
+// 项目级变更聚合：同一文件的多次写入归为一组，组按最近写入时间倒序。
+export interface ChangeFileGroup {
+  path: string;
+  pending: number;
+  accepted: number;
+  rolledBack: number;
+  changes: FileChange[];
+}
+
+export interface ProjectChanges {
+  changes: FileChange[];
+  files: ChangeFileGroup[];
+}
+
 export type ServiceEvent =
   | { type: 'text'; text: string }
   | { type: 'tool_start'; name: string; input: Record<string, unknown> }

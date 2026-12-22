@@ -4,7 +4,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import path from 'node:path';
 import { createSession, listSessions, readSession, saveSession } from '../../cli/src/session.js';
 import type { PermissionMode } from '../../cli/src/types.js';
-import { acceptableChange, rollbackChangeBatch, rollbackFile } from './changes.js';
+import { acceptableChange, changeStatus, groupChangesByFile, rollbackChangeBatch, rollbackFile, type ChangeStatus } from './changes.js';
 import { listProjectFiles, readProjectFile } from './files.js';
 import { cancelTask, decideApproval, startTask, type Emit, type ServiceEvent } from './runner.js';
 import { DesktopStore, type ApprovalDecision, type TaskRecord } from './store.js';
@@ -163,6 +163,21 @@ export function createHttpServer(store: DesktopStore): ReturnType<typeof createS
         const filePath = url.searchParams.get('path') ?? '';
         if (!filePath) { sendError(response, 400, 'path 不能为空'); return; }
         sendJson(response, 200, await readProjectFile(project.cwd, filePath));
+        return;
+      }
+
+      // 跨任务聚合：返回项目内所有变更的扁平列表与按文件分组的审阅视图。
+      if (request.method === 'GET' && parts[0] === 'api' && parts[1] === 'projects' && parts[3] === 'changes' && parts.length === 4) {
+        const project = store.findProject(parts[2] ?? '');
+        if (!project) { sendError(response, 404, '项目不存在'); return; }
+        const status = url.searchParams.get('status') ?? 'all';
+        if (!['all', 'pending', 'accepted', 'rolled_back'].includes(status)) {
+          sendError(response, 400, 'status 必须是 all、pending、accepted 或 rolled_back');
+          return;
+        }
+        const all = store.snapshot().changes.filter(item => item.projectId === project.id);
+        const changes = status === 'all' ? all : all.filter(item => changeStatus(item) === status);
+        sendJson(response, 200, { changes, files: groupChangesByFile(all, status as ChangeStatus | 'all') });
         return;
       }
 
@@ -332,6 +347,60 @@ export function createHttpServer(store: DesktopStore): ReturnType<typeof createS
           if (record) emit({ type: 'file_change', change: { id, taskId: record.taskId, path: record.path, tool: record.tool, status: 'accepted' }, taskId: record.taskId });
         }
         sendJson(response, 200, { accepted });
+        return;
+      }
+
+      // 项目级按文件接受：可只处理指定路径，未指定时接受项目内全部待处理变更。
+      if (request.method === 'POST' && parts[0] === 'api' && parts[1] === 'projects' && parts[3] === 'changes' && parts[4] === 'accept' && parts.length === 5) {
+        const project = store.findProject(parts[2] ?? '');
+        if (!project) { sendError(response, 404, '项目不存在'); return; }
+        const body = await readBody(request);
+        if (body.path !== undefined && (typeof body.path !== 'string' || !body.path.trim())) {
+          sendError(response, 400, 'path 必须是非空字符串');
+          return;
+        }
+        const targetPath = typeof body.path === 'string' ? body.path.trim() : undefined;
+        const accepted: string[] = [];
+        await store.mutate(state => {
+          const now = new Date().toISOString();
+          for (const record of state.changes) {
+            if (record.projectId !== project.id || !acceptableChange(record)) continue;
+            if (targetPath !== undefined && record.path !== targetPath) continue;
+            record.acceptedAt = now;
+            accepted.push(record.id);
+          }
+        });
+        for (const id of accepted) {
+          const record = store.findChange(id);
+          if (record) emit({ type: 'file_change', change: { id, taskId: record.taskId, path: record.path, tool: record.tool, status: 'accepted' }, taskId: record.taskId });
+        }
+        sendJson(response, 200, { accepted });
+        return;
+      }
+
+      // 项目级按文件回滚：必须指定 path，跨任务按写入时间倒序执行，遇冲突即停。
+      if (request.method === 'POST' && parts[0] === 'api' && parts[1] === 'projects' && parts[3] === 'changes' && parts[4] === 'rollback' && parts.length === 5) {
+        const project = store.findProject(parts[2] ?? '');
+        if (!project) { sendError(response, 404, '项目不存在'); return; }
+        const body = await readBody(request);
+        if (typeof body.path !== 'string' || !body.path.trim()) { sendError(response, 400, 'path 不能为空'); return; }
+        const targetPath = body.path.trim();
+        const pending = store.snapshot().changes.filter(item =>
+          item.projectId === project.id && item.path === targetPath && !item.rolledBackAt);
+        if (!pending.length) { sendError(response, 409, '没有可回滚的变更'); return; }
+        const outcome = await rollbackChangeBatch(await realpath(project.cwd), pending);
+        const rolledAt = new Date().toISOString();
+        await store.mutate(state => {
+          for (const id of outcome.rolledBack) {
+            const record = state.findChange(id);
+            if (record) { record.rolledBackAt = rolledAt; record.acceptedAt = undefined; }
+          }
+        });
+        for (const id of outcome.rolledBack) {
+          const record = store.findChange(id);
+          if (record) emit({ type: 'file_change', change: { id, taskId: record.taskId, path: record.path, tool: record.tool, status: 'rolled_back' }, taskId: record.taskId });
+        }
+        sendJson(response, 200, outcome);
         return;
       }
 

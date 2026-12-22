@@ -301,6 +301,15 @@ code, pre { font-family: Consolas, Menlo, monospace; }
 .change-meta { display: flex; align-items: center; gap: 8px; font-size: 10px; color: var(--text); }
 .change-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
 .change-actions button { font-size: 11px; }
+.change-scope { display: flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.change-scope button { border: 0; background: transparent; color: var(--muted); font-size: 10px; padding: 3px 8px; }
+.change-scope button.active { background: var(--accent-soft); color: var(--accent); }
+.change-scope button:disabled { opacity: .6; }
+.change-group { display: flex; flex-direction: column; gap: 6px; border: 1px solid var(--border); border-radius: 10px; padding: 6px; background: var(--surface); }
+.change-group-head { display: flex; align-items: center; gap: 8px; padding: 2px 4px; }
+.change-group-counts { display: flex; align-items: center; gap: 4px; white-space: nowrap; }
+.change-group-actions { justify-content: flex-end; padding: 0 4px 2px; }
+.change-group .change-row { border-radius: 8px; }
 .pending-diff { margin: 0 0 10px; display: flex; flex-direction: column; gap: 4px; }
 .pending-head { display: flex; align-items: center; gap: 8px; font-size: 11px; }
 .pending-head code { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

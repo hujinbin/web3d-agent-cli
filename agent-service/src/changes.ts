@@ -90,9 +90,52 @@ export interface RollbackOutcome {
   failed: { id: string; path: string; error: string }[];
 }
 
+export type ChangeStatus = 'pending' | 'accepted' | 'rolled_back';
+
 // 接受只记录用户确认状态；已回滚的变更不可再接受，重复接受保持幂等。
 export function acceptableChange(change: { acceptedAt?: string; rolledBackAt?: string }): boolean {
   return !change.rolledBackAt && !change.acceptedAt;
+}
+
+// 回滚优先于接受：回滚代表写入已撤销，清空接受状态后统一归为 rolled_back。
+export function changeStatus(change: { acceptedAt?: string; rolledBackAt?: string }): ChangeStatus {
+  if (change.rolledBackAt) return 'rolled_back';
+  if (change.acceptedAt) return 'accepted';
+  return 'pending';
+}
+
+export interface ChangeFileGroup<T> {
+  path: string;
+  pending: number;
+  accepted: number;
+  rolledBack: number;
+  changes: T[];
+}
+
+// 跨任务聚合：同一路径的多次写入归为一组，组按最近一次写入时间倒序，
+// 组内保持传入顺序（调用方按最新在前传入），便于用户从文件维度审阅。
+export function groupChangesByFile<T extends { path: string; createdAt: string; acceptedAt?: string; rolledBackAt?: string }>(
+  changes: T[],
+  status: ChangeStatus | 'all' = 'all',
+): ChangeFileGroup<T>[] {
+  const groups = new Map<string, ChangeFileGroup<T>>();
+  for (const change of changes) {
+    const state = changeStatus(change);
+    if (status !== 'all' && state !== status) continue;
+    let group = groups.get(change.path);
+    if (!group) {
+      group = { path: change.path, pending: 0, accepted: 0, rolledBack: 0, changes: [] };
+      groups.set(change.path, group);
+    }
+    group.changes.push(change);
+    if (state === 'pending') group.pending += 1;
+    else if (state === 'accepted') group.accepted += 1;
+    else group.rolledBack += 1;
+  }
+  // 组内最新写入时间取最大值，不依赖调用方传入顺序。
+  const latestOf = (group: ChangeFileGroup<T>) =>
+    group.changes.reduce((latest, change) => (change.createdAt > latest ? change.createdAt : latest), '');
+  return [...groups.values()].sort((a, b) => latestOf(b).localeCompare(latestOf(a)));
 }
 
 // 批量回滚按写入时间倒序执行，遇到冲突立即停止：后一次写入依赖前一次结果，

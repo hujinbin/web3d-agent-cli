@@ -93,7 +93,7 @@ web3d-agent run "检查场景资源销毁" --base-url http://localhost:11434/v1 
 - 请求超时、命令超时、输出大小、模型调用轮次和上下文字符预算。
 - 不需要模型或网络的演示模式，以及本地 HTTP 模拟服务测试。
 - `check` / `check --json` 本地项目诊断，以及 `doctor --json` 运行时与配置报告。
-- 桌面工作台：Node Agent HTTP/SSE 服务、Electron + React 三栏界面、远程审批弹窗与实时工具日志、项目文件树与只读预览、写入前 Diff 预演、任务变更 Diff、逐条接受与批量接受/回滚。
+- 桌面工作台：Node Agent HTTP/SSE 服务、Electron + React 三栏界面、远程审批弹窗与实时工具日志、项目文件树与只读预览、写入前 Diff 预演、任务变更 Diff、逐条接受与批量接受/回滚、跨任务按文件分组聚合与按文件接受/回滚。
 - 可选 Spring Boot 网关骨架：JPA 持久化、审批角色与 Agent 服务代理。
 
 ## 检查项目与 DSH 配置

@@ -1,10 +1,11 @@
 import { create } from 'zustand';
 import { api, subscribeTask } from './api';
 import { buildApprovalPreview, type ApprovalPreview } from './diff';
-import type { Approval, FileChange, FilePreview, FileTreeEntry, Message, Project, Session, Task, TimedEvent } from './types';
+import type { Approval, ChangeFileGroup, FileChange, FilePreview, FileTreeEntry, Message, Project, Session, Task, TimedEvent } from './types';
 
 type PreviewTab = 'web' | 'simulator' | 'terminal' | 'files' | 'changes';
 type Decision = 'approve' | 'reject' | 'modify';
+type ChangeScope = 'task' | 'project';
 
 interface WorkbenchState {
   projects: Project[];
@@ -32,6 +33,8 @@ interface WorkbenchState {
   filePreview: FilePreview | null;
   fileLoadError: string | null;
   changes: FileChange[];
+  changeScope: ChangeScope;
+  changeGroups: ChangeFileGroup[];
   changeDetailId: string | null;
   approvalPreviews: Record<string, ApprovalPreview>;
   changeBusyId: string | null;
@@ -58,6 +61,9 @@ interface WorkbenchState {
   acceptChange: (id: string) => Promise<void>;
   acceptAllChanges: () => Promise<void>;
   rollbackAllChanges: () => Promise<void>;
+  setChangeScope: (scope: ChangeScope) => Promise<void>;
+  acceptFileChanges: (path: string) => Promise<void>;
+  rollbackFileChanges: (path: string) => Promise<void>;
   send: () => Promise<void>;
   decide: (id: string, decision: Decision, comment?: string) => Promise<void>;
   cancel: () => Promise<void>;
@@ -111,6 +117,8 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
   filePreview: null,
   fileLoadError: null,
   changes: [],
+  changeScope: 'task',
+  changeGroups: [],
   changeDetailId: null,
   approvalPreviews: {},
   changeBusyId: null,
@@ -128,7 +136,7 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
   selectProject: async (id) => {
     set({
       currentProjectId: id, currentSessionId: null, messages: [], tasks: [], events: [],
-      files: [], filesTruncated: false, selectedFilePath: null, filePreview: null, changes: [], changeDetailId: null,
+      files: [], filesTruncated: false, selectedFilePath: null, filePreview: null, changes: [], changeGroups: [], changeDetailId: null,
     });
     try {
       const sessions = await api.listSessions(id);
@@ -201,10 +209,27 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
   closeFile: () => set({ selectedFilePath: null, filePreview: null, fileLoadError: null }),
 
   loadChanges: async (taskId) => {
+    const { changeScope, currentProjectId } = get();
+    if (changeScope === 'project') {
+      if (!currentProjectId) { set({ changes: [], changeGroups: [] }); return; }
+      try {
+        const result = await api.listProjectChanges(currentProjectId);
+        // 切换项目/范围期间返回的过期响应直接丢弃。
+        if (get().changeScope !== 'project' || get().currentProjectId !== currentProjectId) return;
+        set({ changes: result.changes, changeGroups: result.files });
+      } catch (error) { set({ error: messageOf(error) }); }
+      return;
+    }
     const id = taskId ?? get().tasks[0]?.id;
-    if (!id || id === 'pending') { set({ changes: [] }); return; }
-    try { set({ changes: await api.listTaskChanges(id) }); }
+    if (!id || id === 'pending') { set({ changes: [], changeGroups: [] }); return; }
+    try { set({ changes: await api.listTaskChanges(id), changeGroups: [] }); }
     catch (error) { set({ error: messageOf(error) }); }
+  },
+
+  setChangeScope: async (scope) => {
+    if (get().changeScope === scope) return;
+    set({ changeScope: scope, changeDetailId: null, changes: [], changeGroups: [] });
+    await get().loadChanges();
   },
 
   openChange: (id) => set({ changeDetailId: id }),
@@ -257,6 +282,36 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
       const preview = get().filePreview;
       if (preview) await get().openFile(preview.path);
       // 中途冲突时服务端已停止，剩余变更仍保持待处理，需要用户逐个确认。
+      set({ error: outcome.failed.length
+        ? `已回滚 ${outcome.rolledBack.length} 个，失败 ${outcome.failed.length} 个：${outcome.failed.map(item => `${item.path}（${item.error}）`).join('；')}`
+        : null });
+    } catch (error) { set({ error: messageOf(error) }); }
+    finally { set({ changeBatch: null }); }
+  },
+
+  acceptFileChanges: async (path) => {
+    const projectId = get().currentProjectId;
+    if (!projectId || get().changeBusyId || get().changeBatch) return;
+    set({ changeBatch: 'accept' });
+    try {
+      await api.acceptProjectChanges(projectId, path);
+      await get().loadChanges();
+      set({ error: null });
+    } catch (error) { set({ error: messageOf(error) }); }
+    finally { set({ changeBatch: null }); }
+  },
+
+  rollbackFileChanges: async (path) => {
+    const projectId = get().currentProjectId;
+    if (!projectId || get().changeBusyId || get().changeBatch) return;
+    set({ changeBatch: 'rollback' });
+    try {
+      const outcome = await api.rollbackProjectChanges(projectId, path);
+      await get().loadChanges();
+      await get().loadFiles();
+      const preview = get().filePreview;
+      if (preview?.path === path) await get().openFile(preview.path);
+      // 与任务级批量回滚一致：冲突后服务端已停止，剩余变更需用户逐个确认。
       set({ error: outcome.failed.length
         ? `已回滚 ${outcome.rolledBack.length} 个，失败 ${outcome.failed.length} 个：${outcome.failed.map(item => `${item.path}（${item.error}）`).join('；')}`
         : null });

@@ -48,7 +48,8 @@ function ChangeDetail({ change }: { change: FileChange }) {
   const batch = useWorkbench(state => state.changeBatch);
   const pending = isPending(change);
   const blocked = busyId !== null || batch !== null;
-  return (    <div className="change-detail">
+  return (
+    <div className="change-detail">
       <div className="panel-toolbar">
         <button className="ghost" onClick={() => openChange(null)}>← 变更列表</button>
         <span className="toolbar-path" title={change.path}>{change.path}</span>
@@ -56,6 +57,7 @@ function ChangeDetail({ change }: { change: FileChange }) {
       <div className="change-meta">
         <StatusChip change={change} />
         <span>{statsOf(change)}</span>
+        <span className="muted" title={change.taskId}>任务 {change.taskId.slice(0, 8)}</span>
         <span className="muted">{new Date(change.createdAt).toLocaleTimeString('zh-CN', { hour12: false })}</span>
       </div>
       <div className="diff-host">
@@ -98,15 +100,58 @@ function ChangeDetail({ change }: { change: FileChange }) {
   );
 }
 
+// 单条变更行：任务视图与项目分组视图共用，项目视图额外展示所属任务。
+function ChangeRow({ change, showTask }: { change: FileChange; showTask?: boolean }) {
+  const openChange = useWorkbench(state => state.openChange);
+  const rollbackChange = useWorkbench(state => state.rollbackChange);
+  const acceptChange = useWorkbench(state => state.acceptChange);
+  const busyId = useWorkbench(state => state.changeBusyId);
+  const batch = useWorkbench(state => state.changeBatch);
+  const pendingItem = isPending(change);
+  const blocked = busyId !== null || batch !== null;
+  return (
+    <div className="change-row">
+      <button className="change-row-open" onClick={() => openChange(change.id)}>
+        <div className="change-row-main">
+          <code className="change-path">{change.path}</code>
+          <StatusChip change={change} />
+        </div>
+        <div className="change-row-sub">
+          <span>{change.tool}</span>
+          <span>{statsOf(change)}</span>
+          {showTask ? <span title={change.taskId}>任务 {change.taskId.slice(0, 8)}</span> : null}
+        </div>
+      </button>
+      <div className="change-row-actions">
+        <button className="ghost" disabled={!pendingItem || blocked} onClick={() => void acceptChange(change.id)}>
+          {busyId === change.id && batch === null ? '处理中…' : '接受'}
+        </button>
+        <button
+          className="ghost danger-text"
+          disabled={!canRollback(change) || blocked}
+          onClick={() => {
+            if (window.confirm(`将 ${change.path} 恢复为写入前内容？`)) void rollbackChange(change.id);
+          }}
+        >
+          {busyId === change.id && batch === null ? '处理中…' : '回滚'}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 export function ChangesPanel() {
   const changes = useWorkbench(state => state.changes);
+  const changeScope = useWorkbench(state => state.changeScope);
+  const changeGroups = useWorkbench(state => state.changeGroups);
   const changeDetailId = useWorkbench(state => state.changeDetailId);
   const openChange = useWorkbench(state => state.openChange);
   const loadChanges = useWorkbench(state => state.loadChanges);
-  const acceptChange = useWorkbench(state => state.acceptChange);
-  const rollbackChange = useWorkbench(state => state.rollbackChange);
+  const setChangeScope = useWorkbench(state => state.setChangeScope);
   const acceptAllChanges = useWorkbench(state => state.acceptAllChanges);
   const rollbackAllChanges = useWorkbench(state => state.rollbackAllChanges);
+  const acceptFileChanges = useWorkbench(state => state.acceptFileChanges);
+  const rollbackFileChanges = useWorkbench(state => state.rollbackFileChanges);
   const busyId = useWorkbench(state => state.changeBusyId);
   const batch = useWorkbench(state => state.changeBatch);
   const detail = changes.find(item => item.id === changeDetailId);
@@ -116,63 +161,103 @@ export function ChangesPanel() {
 
   if (detail) return <ChangeDetail change={detail} />;
 
+  const summary = changeScope === 'task'
+    ? `当前任务变更 · ${changes.length} 条 · ${pending.length} 待处理`
+    : `项目变更 · ${changeGroups.length} 个文件 · ${pending.length} 待处理`;
+
   return (
     <div className="changes-panel">
       <div className="panel-toolbar">
-        <span className="toolbar-path">最近任务变更 · {changes.length} 个文件 · {pending.length} 待处理</span>
-        <button
-          className="ghost"
-          disabled={blocked || !pending.length}
-          onClick={() => {
-            if (window.confirm(`接受全部 ${pending.length} 个变更？接受只记录确认状态，文件保持 Agent 写入结果。`)) void acceptAllChanges();
-          }}
-        >
-          {batch === 'accept' ? '接受中…' : '全部接受'}
-        </button>
-        <button
-          className="ghost"
-          disabled={blocked || !rollbackable}
-          onClick={() => {
-            if (window.confirm(`按写入时间倒序回滚 ${rollbackable} 个变更（含已接受）？遇到冲突会立即停止。`)) void rollbackAllChanges();
-          }}
-        >
-          {batch === 'rollback' ? '回滚中…' : '全部回滚'}
-        </button>
+        <div className="change-scope" role="tablist" aria-label="变更范围">
+          <button
+            className={changeScope === 'task' ? 'active' : ''}
+            disabled={batch !== null}
+            onClick={() => void setChangeScope('task')}
+          >
+            当前任务
+          </button>
+          <button
+            className={changeScope === 'project' ? 'active' : ''}
+            disabled={batch !== null}
+            onClick={() => void setChangeScope('project')}
+          >
+            整个项目
+          </button>
+        </div>
+        <span className="toolbar-path">{summary}</span>
         <button className="ghost" disabled={batch !== null} onClick={() => void loadChanges()}>刷新</button>
       </div>
-      {changes.length ? (
-        <div className="change-list">
-          {changes.map(change => {
-            const pendingItem = isPending(change);
-            return (
-              <div key={change.id} className="change-row">
-                <button className="change-row-open" onClick={() => openChange(change.id)}>
-                  <div className="change-row-main">
-                    <code className="change-path">{change.path}</code>
-                    <StatusChip change={change} />
-                  </div>
-                  <div className="change-row-sub">
-                    <span>{change.tool}</span>
-                    <span>{statsOf(change)}</span>
-                  </div>
-                </button>
-                <div className="change-row-actions">
-                  <button className="ghost" disabled={!pendingItem || blocked} onClick={() => void acceptChange(change.id)}>接受</button>
-                  <button
-                    className="ghost danger-text"
-                    disabled={!canRollback(change) || blocked}
-                    onClick={() => {
-                      if (window.confirm(`将 ${change.path} 恢复为写入前内容？`)) void rollbackChange(change.id);
-                    }}
-                  >
-                    {busyId === change.id && batch === null ? '处理中…' : '回滚'}
-                  </button>
-                </div>
-              </div>
-            );
-          })}
+      {changeScope === 'task' ? (
+        <div className="panel-toolbar">
+          <span className="toolbar-path">仅显示当前会话最近任务的写入记录</span>
+          <button
+            className="ghost"
+            disabled={blocked || !pending.length}
+            onClick={() => {
+              if (window.confirm(`接受全部 ${pending.length} 个变更？接受只记录确认状态，文件保持 Agent 写入结果。`)) void acceptAllChanges();
+            }}
+          >
+            {batch === 'accept' ? '接受中…' : '全部接受'}
+          </button>
+          <button
+            className="ghost"
+            disabled={blocked || !rollbackable}
+            onClick={() => {
+              if (window.confirm(`按写入时间倒序回滚 ${rollbackable} 个变更（含已接受）？遇到冲突会立即停止。`)) void rollbackAllChanges();
+            }}
+          >
+            {batch === 'rollback' ? '回滚中…' : '全部回滚'}
+          </button>
         </div>
-      ) : <p className="empty panel-empty">当前任务还没有文件变更。Agent 写入文件后会在这里生成 diff。</p>}
+      ) : null}
+      {changeScope === 'project' ? (
+        changeGroups.length ? (
+          <div className="change-list">
+            {changeGroups.map(group => {
+              const groupRollbackable = group.changes.filter(canRollback).length;
+              return (
+                <section key={group.path} className="change-group">
+                  <div className="change-group-head">
+                    <code className="change-path" title={group.path}>{group.path}</code>
+                    <span className="change-group-counts">
+                      {group.pending ? <span className="change-chip ready">{group.pending} 待处理</span> : null}
+                      {group.accepted ? <span className="change-chip accepted">{group.accepted} 已接受</span> : null}
+                      {group.rolledBack ? <span className="change-chip rolled">{group.rolledBack} 已回滚</span> : null}
+                    </span>
+                  </div>
+                  <div className="change-row-actions change-group-actions">
+                    <button
+                      className="ghost"
+                      disabled={blocked || !group.pending}
+                      onClick={() => {
+                        if (window.confirm(`接受 ${group.path} 的 ${group.pending} 个待处理变更？接受只记录确认状态，文件保持 Agent 写入结果。`)) void acceptFileChanges(group.path);
+                      }}
+                    >
+                      {batch === 'accept' ? '接受中…' : '接受此文件'}
+                    </button>
+                    <button
+                      className="ghost danger-text"
+                      disabled={blocked || !groupRollbackable}
+                      onClick={() => {
+                        if (window.confirm(`按写入时间倒序回滚 ${group.path} 的 ${groupRollbackable} 条变更（含已接受）？遇到冲突会立即停止。`)) void rollbackFileChanges(group.path);
+                      }}
+                    >
+                      {batch === 'rollback' ? '回滚中…' : '回滚此文件'}
+                    </button>
+                  </div>
+                  {group.changes.map(change => <ChangeRow key={change.id} change={change} showTask />)}
+                </section>
+              );
+            })}
+          </div>
+        ) : <p className="empty panel-empty">项目还没有文件变更。Agent 写入文件后会按文件聚合在这里。</p>
+      ) : (
+        changes.length ? (
+          <div className="change-list">
+            {changes.map(change => <ChangeRow key={change.id} change={change} />)}
+          </div>
+        ) : <p className="empty panel-empty">当前任务还没有文件变更。Agent 写入文件后会在这里生成 diff。</p>
+      )}
     </div>
   );
 }
