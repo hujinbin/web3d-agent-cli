@@ -138,7 +138,7 @@ test('真实 CLI 经本机模型接口读取并编辑 Three.js 和 Python 文件
     assert.match(await readFile(path.join(root, 'scene.ts'), 'utf8'), /pixelRatio = 2/);
     assert.match(await readFile(path.join(root, 'api.py'), 'utf8'), /timeout = 30/);
     assert.equal(requests.length, 3);
-    assert.equal(requests[0]!.tools.length, 7);
+    assert.equal(requests[0]!.tools.length, 11);
     assert.match(requests[0]!.messages[0]!.content, /Three.js 场景开发规则/);
     assert.equal(JSON.parse(result.stdout.trim().split('\n').at(-1)!).reason, 'completed');
   } finally {

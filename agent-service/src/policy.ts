@@ -3,6 +3,7 @@ import type { ToolDefinition } from '../../cli/src/types.js';
 // 桌面服务先做一层显式策略：CLI 自身的工作区边界和文件状态检查仍然保留。
 const ALLOWED_TOOLS = new Set([
   'list_files', 'read_file', 'search_text', 'write_file', 'edit_file', 'run_command', 'check_project',
+  'git_status', 'git_diff', 'git_commit', 'git_branch',
 ]);
 
 const DANGEROUS_COMMAND = [
@@ -21,10 +22,14 @@ export function policyError(name: string, input: Record<string, unknown>): strin
   const args = Array.isArray(input.args) ? input.args.filter((item): item is string => typeof item === 'string') : [];
   const fullCommand = [command, ...args].join(' ');
   if (fullCommand && DANGEROUS_COMMAND.some(pattern => pattern.test(fullCommand))) return '命令命中高危操作黑名单，已拦截';
+  // git_commit 的 files 数组同样属于用户路径输入，需要和 path/query 一样做受保护目录检查。
+  const paths: string[] = [];
   for (const key of ['path', 'query']) {
     const value = input[key];
-    if (typeof value === 'string' && DANGEROUS_PATH.test(value)) return '路径指向受保护目录，已拦截';
+    if (typeof value === 'string') paths.push(value);
   }
+  if (Array.isArray(input.files)) paths.push(...input.files.filter((item): item is string => typeof item === 'string'));
+  if (paths.some(value => DANGEROUS_PATH.test(value))) return '路径指向受保护目录，已拦截';
   return null;
 }
 

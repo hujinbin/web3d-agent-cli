@@ -85,7 +85,7 @@ web3d-agent run "检查场景资源销毁" --base-url http://localhost:11434/v1 
 - 自定义模型、Base URL、密钥环境变量；可切换非流式 JSON。
 - 首次启动向导、接口模型列表、用户级默认设置和加密凭据存储，聊天内支持 `/model` 与 `/setup`。
 - DeepSeek 思考内容 `reasoning_content` 的 JSON / SSE 采集、历史回传和会话恢复。
-- 7 个内置工具：列目录、读文件、文字搜索、写文件、精确编辑、命令执行、项目启发式检查。
+- 11 个内置工具：列目录、读文件、文字搜索、写文件、精确编辑、命令执行、项目启发式检查，以及结构化 Git 工具 `git_status` / `git_diff` / `git_commit` / `git_branch`。
 - Three.js、Python 后端和通用工程三组内置规则，加上目标项目的 `AGENTS.md` 与补充规则。
 - `ask`、`auto-edit`、`plan` 模式，文件编辑和命令执行分别授权。
 - 文件读取状态与 SHA-256 检查，防止覆盖读取后已变化的内容。
@@ -139,6 +139,8 @@ web3d-agent run "解释场景初始化流程" --no-stream
 ```
 
 `run_command` 使用独立的 `command` 与 `args` 数组，不自动解释管道、重定向或 shell 字符串。Windows 下拒绝隐式执行 `.cmd/.bat` 和 npm 包装命令：可以明确调用 `powershell.exe`，或用 `node` 运行包管理器的实际 JS 入口。显式 shell 命令同样需要命令授权。
+
+`git_status` 与 `git_diff` 为只读工具，分别返回可解析的分支/上游/改动列表和关闭颜色、外部 diff 与 textconv 的统一 diff 文本；`git_commit` 与 `git_branch` 属于命令类工具，需要命令授权，分别支持提交指定路径或全部改动、创建/切换/安全删除分支。四个工具都复用工作区路径边界（拒绝越界、`.git` 与凭据文件）、超时和 24,000 字符输出上限；桌面服务与 Java 网关白名单同步放行，并对 `files` 路径做受保护目录检查。
 
 ## 项目规则
 

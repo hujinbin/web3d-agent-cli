@@ -42,7 +42,7 @@ npm --prefix desktop run electron
 ## 审批链路
 
 1. `POST /api/tasks` 创建任务，SSE 从 `GET /api/tasks/:id/events?after=<seq>` 推送事件。
-2. DSH 执行到写文件或命令工具时，`runner.ts` 的 `approve` 回调写入待审批记录并暂停。
+2. DSH 执行到写文件或命令工具（包括 `git_commit`、`git_branch`）时，`runner.ts` 的 `approve` 回调写入待审批记录并暂停。
 3. 前端收到 `approval_required` 后弹出审批卡片；调用 `POST /api/approvals/:id/decide`。
 4. `approve` 对应 `approve/reject`，`modify` 会把填写的反馈作为后续用户轮次自动续跑（最多 3 轮）。
 5. 审批超时（默认 10 分钟，可用 `WEB3D_APPROVAL_TIMEOUT_MS` 调整）自动拒绝，避免 Agent 永久挂起。
@@ -73,5 +73,5 @@ $env:VITE_API_PASSWORD = "change-me"
 
 - 右侧文件树只读预览项目文件，变更页签展示任务写入快照的 diff；支持「当前任务」与「整个项目」两种范围，项目范围按文件分组聚合跨任务写入并支持按文件接受/回滚。支持逐条接受与单条/批量回滚，回滚按写入时间倒序执行、遇冲突立即停止（快照不完整或文件内容已被后续改动时不回滚），单文件快照上限 128k 字符、变更日志保留 200 条。
 - 网页预览通过 iframe 加载本地地址；写入前的预览依据服务端只读文件接口在本地推算，不额外落盘。
-- 终端面板展示实时工具日志，不是完整交互式 shell；真实命令仍由 CLI 的 `run_command` 在审批后执行。
+- 终端面板展示实时工具日志，不是完整交互式 shell；真实命令仍由 CLI 的 `run_command` 在审批后执行，Git 提交与分支操作经 `git_commit` / `git_branch` 走同一命令审批。
 - 未实现多租户、自动更新、打包签名与 RAG；这些属于阶段 2/3。
