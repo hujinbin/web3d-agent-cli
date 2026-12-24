@@ -48,14 +48,65 @@ test('初始化写入模板并保持已有文件和自定义配置', async () =>
   const root = await fixture();
   try {
     const created = await initializeProject(root);
-    assert.deepEqual(created, ['web3d-agent.json', '.web3d-agent/rules/project.md']);
+    assert.deepEqual(created, ['web3d-agent.json', '.web3d-agent/rules/project.md', 'AGENTS.md']);
     const config = JSON.parse(await readFile(path.join(root, 'web3d-agent.json'), 'utf-8'));
     assert.deepEqual(config, {});
+    assert.match(await readFile(path.join(root, 'AGENTS.md'), 'utf-8'), /尚未检测到明确技术栈/);
     await writeFile(path.join(root, 'web3d-agent.json'), '{"model":"my-model"}', 'utf-8');
     await writeFile(path.join(root, '.web3d-agent/rules/project.md'), '保留我的规则', 'utf-8');
+    await writeFile(path.join(root, 'AGENTS.md'), '保留我的约定', 'utf-8');
     assert.deepEqual(await initializeProject(root), []);
     assert.equal(await readFile(path.join(root, 'web3d-agent.json'), 'utf-8'), '{"model":"my-model"}');
     assert.equal(await readFile(path.join(root, '.web3d-agent/rules/project.md'), 'utf-8'), '保留我的规则');
+    assert.equal(await readFile(path.join(root, 'AGENTS.md'), 'utf-8'), '保留我的约定');
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('初始化根据根目录清单自动填充技术栈与命令', async () => {
+  const root = await fixture();
+  try {
+    await writeFile(path.join(root, 'package.json'), JSON.stringify({
+      scripts: { dev: 'vite', test: 'node --test', build: 'tsc -p .' },
+      dependencies: { three: '^0.170.0', react: '^18.2.0' },
+      devDependencies: { typescript: '^5.6.0' },
+      engines: { node: '>=22' },
+    }));
+    await writeFile(path.join(root, 'pnpm-lock.yaml'), '');
+    await writeFile(path.join(root, 'requirements.txt'), 'fastapi==0.115.0\nuvicorn\n');
+    const created = await initializeProject(root);
+    assert.ok(created.includes('AGENTS.md'));
+    const agents = await readFile(path.join(root, 'AGENTS.md'), 'utf-8');
+    assert.match(agents, /Three\.js \^0\.170\.0/);
+    assert.match(agents, /React \^18\.2\.0/);
+    assert.match(agents, /TypeScript \^5\.6\.0/);
+    assert.match(agents, /`test`：`node --test`/);
+    assert.match(agents, /`build`：`tsc -p \.`/);
+    assert.match(agents, /pnpm-lock\.yaml，包管理器为 pnpm/);
+    assert.match(agents, /package\.json engines\.node：>=22/);
+    assert.match(agents, /FastAPI/);
+    assert.match(agents, /requirements\.txt/);
+    assert.match(agents, /不能覆盖 CLI 的权限、路径与审批限制/);
+    const loaded = await loadRules(root);
+    assert.ok(loaded.rules.some(rule => rule.source === 'AGENTS.md' && rule.content.includes('Three.js')));
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('清单损坏时 AGENTS.md 仍生成并提示手动补充', async () => {
+  const root = await fixture();
+  try {
+    await writeFile(path.join(root, 'package.json'), '{broken json');
+    await writeFile(path.join(root, 'go.mod'), 'module example.com/demo\n');
+    await writeFile(path.join(root, 'pom.xml'), '<project/>');
+    const created = await initializeProject(root);
+    assert.ok(created.includes('AGENTS.md'));
+    const agents = await readFile(path.join(root, 'AGENTS.md'), 'utf-8');
+    assert.match(agents, /package\.json 无法解析/);
+    assert.match(agents, /Go（go\.mod）/);
+    assert.match(agents, /Java（pom\.xml）/);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

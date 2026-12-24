@@ -11,6 +11,7 @@ import { createTerminal } from './terminal.js';
 import { DemoProvider } from './providers/demo.js';
 import { OpenAICompatibleProvider } from './providers/openai.js';
 import { buildSystemPrompt, initializeProject, loadRules } from './rules/index.js';
+import { copyToClipboard, lastAssistantReply } from './clipboard.js';
 import { createSession, listSessions, readSession, saveSession } from './session.js';
 import { createTools } from './tools/index.js';
 import { inspectProject } from './tools/project.js';
@@ -33,7 +34,7 @@ const HELP = `
 web3d-agent ${version} · DSH / Three.js / Python 编程智能体
 
 用法：
-  web3d-agent init                         初始化项目配置与规则
+  web3d-agent init                         初始化项目配置、AGENTS.md 与规则
   web3d-agent chat                         交互式对话（默认）
   web3d-agent run "修复场景销毁时的内存泄漏"  执行单次任务
   web3d-agent rules                        查看当前加载的规则
@@ -238,7 +239,7 @@ async function main(): Promise<void> {
       if (outcome !== 'completed') { process.exitCode = outcome === 'cancelled' ? 130 : 1; return; }
     }
     if (!values.json) {
-      stdout.write(clean(`\nWEB3D AGENT · DSH ${harness.version}\n模型 ${demo ? '离线演示脚本' : config.model} · 模式 ${mode}\n接口 ${config.baseUrl}\n${cwd}\n/model 切换模型 · /setup 配置接口 · /help 查看命令\n`));
+      stdout.write(clean(`\nWEB3D AGENT · DSH ${harness.version}\n模型 ${demo ? '离线演示脚本' : config.model} · 模式 ${mode}\n接口 ${config.baseUrl}\n${cwd}\n/model 切换模型 · /setup 配置接口 · /init 初始化项目 · /help 查看命令\n`));
       for (const warning of loaded.warnings) process.stderr.write(`规则提示：${warning}\n`);
     }
     if (command === 'run') { await execute(positionals.slice(1).join(' ')); return; }
@@ -247,7 +248,7 @@ async function main(): Promise<void> {
       try { prompt = (await terminal!.question('\nweb3d › ')).trim(); } catch { break; }
       if (!prompt) continue;
       if (prompt === '/exit' || prompt === '/quit') break;
-      if (prompt === '/help') { stdout.write('/help /model [模型ID] /setup /rules /status /sessions /resume <ID|latest> /new /mode <ask|auto-edit|plan> /exit\n'); continue; }
+      if (prompt === '/help') { stdout.write('/help /model [模型ID] /setup /rules /init /status /sessions /resume <ID|latest> /new /clear /copy /mode <ask|auto-edit|plan> /exit\n'); continue; }
       if (prompt === '/setup' || prompt === '/model') { await setup(prompt === '/model' && !demo); continue; }
       if (prompt.startsWith('/model ')) {
         const model = prompt.slice(7).trim();
@@ -265,6 +266,38 @@ async function main(): Promise<void> {
       if (prompt === '/status') { stdout.write(clean(`会话 ${session.id}\n运行时 ${harness.name} ${harness.version}\n消息 ${session.messages.length} · 模式 ${mode} · 模型 ${demo ? '离线脚本' : config.model}\n接口 ${config.baseUrl}\n`)); continue; }
       if (prompt === '/sessions') { stdout.write((await listSessions(cwd)).map(item => `${item.id} ${item.updatedAt}`).join('\n') + '\n'); continue; }
       if (prompt === '/new') { session = createSession(cwd); readState.clear(); stdout.write('已开始新会话。\n'); continue; }
+      if (prompt === '/init') {
+        try {
+          const created = await initializeProject(cwd);
+          // 初始化生成的 AGENTS.md 与规则需要立即生效，同时重新读取当前规则目录。
+          const refreshed = await loadRules(cwd);
+          loaded.rules = refreshed.rules;
+          loaded.warnings = refreshed.warnings;
+          for (const warning of loaded.warnings) process.stderr.write(`规则提示：${warning}\n`);
+          if (created.length) stdout.write(`已创建并加载：\n${created.map(file => `  ${file}`).join('\n')}\n`);
+          else stdout.write('配置、AGENTS.md 与规则已存在，未覆盖文件；已重新加载规则。\n');
+        } catch (error) { process.stderr.write(`初始化失败：${(error as Error).message}\n`); }
+        continue;
+      }
+      if (prompt === '/clear') {
+        try {
+          session.messages = [];
+          // 清空上下文后旧的读取证据一并失效，覆盖文件前必须重新读取。
+          readState.clear();
+          await saveSession(session);
+          stdout.write(`已清空当前会话上下文，保留会话 ID ${session.id}。\n`);
+        } catch (error) { process.stderr.write(`清空会话失败：${(error as Error).message}\n`); }
+        continue;
+      }
+      if (prompt === '/copy') {
+        const reply = lastAssistantReply(session.messages);
+        if (!reply) { stdout.write('当前会话没有可复制的助手回复。\n'); continue; }
+        try {
+          await copyToClipboard(reply);
+          stdout.write(`已复制最近一条助手回复（${reply.length} 字符）到剪贴板。\n`);
+        } catch (error) { process.stderr.write(`复制失败：${(error as Error).message}\n`); }
+        continue;
+      }
       if (prompt.startsWith('/mode ')) {
         const next = prompt.slice(6).trim();
         if (['ask', 'auto-edit', 'plan'].includes(next)) { mode = next; stdout.write(`模式已切换为 ${mode}\n`); }

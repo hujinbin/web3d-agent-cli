@@ -140,6 +140,126 @@ export function buildSystemPrompt(options: { cwd: string; mode: PermissionMode; 
 
 const PROJECT_TEMPLATE = `# 项目开发规则\n\n本文件为项目补充约束，不能覆盖 CLI 的权限、路径和审批限制。\n\n- 沿用现有 Three.js 集成方式与 Python 后端框架，修改前先读相关实现。\n- 在此补充场景坐标单位、资源根目录、API 约定、启动和验证命令。\n- 新增或修改代码注释使用中文，API 路由旁注明接口用途。\n- 提交结果时说明修改和实际验证，未运行的检查明确标注。\n`;
 
+const PROFILE_FILE_MAX_BYTES = 256 * 1024;
+
+export interface ProjectProfile {
+  stack: string[];
+  commands: { name: string; command: string }[];
+  notes: string[];
+}
+
+// 只读取工作区根目录的常见清单文件，跳过链接与超大文件，避免初始化时越界或拖慢启动。
+async function readProfileFile(root: string, relative: string): Promise<string | null> {
+  const target = path.join(root, relative);
+  try {
+    const info = await lstat(target);
+    if (info.isSymbolicLink() || !info.isFile() || info.size > PROFILE_FILE_MAX_BYTES) return null;
+    const handle = await open(target, constants.O_RDONLY);
+    try {
+      const buffer = Buffer.alloc(PROFILE_FILE_MAX_BYTES + 1);
+      const read = await handle.read(buffer, 0, buffer.length, 0);
+      if (read.bytesRead > PROFILE_FILE_MAX_BYTES) return null;
+      return buffer.subarray(0, read.bytesRead).toString('utf8');
+    } finally {
+      await handle.close();
+    }
+  } catch {
+    return null;
+  }
+}
+
+async function profileFileExists(root: string, relative: string): Promise<boolean> {
+  try {
+    const info = await lstat(path.join(root, relative));
+    return info.isFile() && !info.isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+// 根据根目录清单一句话总结技术栈与可验证命令，仅作为生成初稿的线索，不代替人工确认。
+export async function detectProjectProfile(cwd: string): Promise<ProjectProfile> {
+  const root = await realpath(cwd);
+  const stack: string[] = [];
+  const commands: { name: string; command: string }[] = [];
+  const notes: string[] = [];
+
+  const packageText = await readProfileFile(root, 'package.json');
+  if (packageText !== null) {
+    stack.push('Node.js');
+    try {
+      const manifest = JSON.parse(packageText) as {
+        scripts?: Record<string, unknown>;
+        dependencies?: Record<string, unknown>;
+        devDependencies?: Record<string, unknown>;
+        engines?: { node?: unknown };
+        packageManager?: unknown;
+      };
+      const dependencies = { ...(manifest.dependencies ?? {}), ...(manifest.devDependencies ?? {}) };
+      const known: readonly [string, string][] = [
+        ['three', 'Three.js'], ['@react-three/fiber', 'React Three Fiber'], ['@react-three/drei', 'three 辅助库'],
+        ['react', 'React'], ['vue', 'Vue'], ['vite', 'Vite'], ['next', 'Next.js'], ['typescript', 'TypeScript'],
+        ['electron', 'Electron'], ['express', 'Express'], ['fastify', 'Fastify'],
+      ];
+      for (const [dependency, label] of known) {
+        const version = dependencies[dependency] ?? dependencies[`@types/${dependency}`];
+        if (typeof version === 'string') stack.push(`${label} ${version}`);
+        else if (dependency in dependencies) stack.push(label);
+      }
+      if (manifest.scripts && typeof manifest.scripts === 'object') {
+        for (const [name, value] of Object.entries(manifest.scripts).slice(0, 12)) {
+          if (typeof value !== 'string' || !name.trim()) continue;
+          commands.push({ name: name.slice(0, 60), command: value.replace(/\s+/g, ' ').trim().slice(0, 200) });
+        }
+      }
+      if (typeof manifest.engines?.node === 'string') notes.push(`package.json engines.node：${manifest.engines.node}`);
+      if (typeof manifest.packageManager === 'string') notes.push(`package.json packageManager：${manifest.packageManager}`);
+    } catch {
+      notes.push('package.json 无法解析，请手动补充依赖与脚本约定。');
+    }
+    for (const [lock, manager] of [['pnpm-lock.yaml', 'pnpm'], ['yarn.lock', 'yarn'], ['package-lock.json', 'npm']] as const) {
+      if (await profileFileExists(root, lock)) { notes.push(`依赖锁文件 ${lock}，包管理器为 ${manager}`); break; }
+    }
+  }
+
+  const pythonSources: { label: string; text: string }[] = [];
+  for (const file of ['pyproject.toml', 'requirements.txt', 'Pipfile']) {
+    const text = await readProfileFile(root, file);
+    if (text !== null) pythonSources.push({ label: file, text });
+  }
+  const isPython = pythonSources.length > 0 || await profileFileExists(root, 'manage.py');
+  if (isPython) {
+    stack.push('Python');
+    const combined = pythonSources.map(source => source.text).join('\n').toLowerCase();
+    const frameworks: readonly [RegExp, string][] = [
+      [/fastapi/, 'FastAPI'], [/flask/, 'Flask'], [/django/, 'Django'], [/uvicorn/, 'Uvicorn'],
+      [/sqlalchemy/, 'SQLAlchemy'], [/pytest/, 'pytest'], [/pydantic/, 'Pydantic'],
+    ];
+    for (const [pattern, label] of frameworks) if (pattern.test(combined)) stack.push(label);
+    if (pythonSources.length) notes.push(`Python 依赖文件：${pythonSources.map(source => source.label).join('、')}`);
+    if (await profileFileExists(root, 'manage.py')) notes.push('检测到 Django manage.py，可用 python manage.py 运行管理命令');
+  }
+
+  if (await profileFileExists(root, 'go.mod')) stack.push('Go（go.mod）');
+  for (const file of ['pom.xml', 'build.gradle', 'build.gradle.kts']) {
+    if (await profileFileExists(root, file)) { stack.push(`Java（${file}）`); break; }
+  }
+  if (await profileFileExists(root, 'Cargo.toml')) stack.push('Rust（Cargo.toml）');
+
+  return { stack, commands, notes };
+}
+
+export function renderAgentsTemplate(profile: ProjectProfile): string {
+  const stack = profile.stack.length
+    ? profile.stack.map(item => `- ${item}`).join('\n')
+    : '- 尚未检测到明确技术栈，请在此补充。';
+  const commands = profile.commands.length
+    ? profile.commands.map(item => `- \`${item.name}\`：\`${item.command.replaceAll('`', "'")}\``).join('\n')
+    : '- 请补充安装、启动、测试和检查命令。';
+  const notes = profile.notes.length ? `\n## 环境提示\n\n${profile.notes.map(note => `- ${note}`).join('\n')}\n` : '';
+  return `# 项目开发约定\n\n本文件由 web3d-agent init 根据当前目录清单生成初稿，可继续修改；它不能覆盖 CLI 的权限、路径与审批限制。\n\n## 技术栈\n\n${stack}\n\n## 常用命令\n\n${commands}\n${notes}\n## 约定\n\n- 修改前先读取相关实现与依赖版本，沿用现有框架和目录结构。\n- 新增或修改的注释使用中文，API 路由旁注明接口用途。\n- 完成时说明实际修改、运行的检查与未验证事项。\n`;
+}
+
 export async function initializeProject(cwd: string): Promise<string[]> {
   const root = await realpath(cwd);
   const created: string[] = [];
@@ -181,5 +301,6 @@ export async function initializeProject(cwd: string): Promise<string[]> {
   }
   await create('web3d-agent.json', '{}\n');
   await create('.web3d-agent/rules/project.md', PROJECT_TEMPLATE);
+  await create('AGENTS.md', renderAgentsTemplate(await detectProjectProfile(root)));
   return created;
 }

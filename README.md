@@ -84,6 +84,7 @@ web3d-agent run "检查场景资源销毁" --base-url http://localhost:11434/v1 
 - 交互式对话和单次任务；流式文本输出，工具参数完整组装后才执行。
 - 自定义模型、Base URL、密钥环境变量；可切换非流式 JSON。
 - 首次启动向导、接口模型列表、用户级默认设置和加密凭据存储，聊天内支持 `/model` 与 `/setup`。
+- 会话内斜杠命令：`/init` 生成或补全 `AGENTS.md` 与项目规则并立即重新加载，`/clear` 清空当前会话上下文，`/copy` 复制最近一条助手回复到系统剪贴板。
 - DeepSeek 思考内容 `reasoning_content` 的 JSON / SSE 采集、历史回传和会话恢复。
 - 11 个内置工具：列目录、读文件、文字搜索、写文件、精确编辑、命令执行、项目启发式检查，以及结构化 Git 工具 `git_status` / `git_diff` / `git_commit` / `git_branch`。
 - Three.js、Python 后端和通用工程三组内置规则，加上目标项目的 `AGENTS.md` 与补充规则。
@@ -144,12 +145,12 @@ web3d-agent run "解释场景初始化流程" --no-stream
 
 ## 项目规则
 
-`web3d-agent init` 创建以下两个文件，**保留已有内容**：
+`web3d-agent init` 或聊天内 `/init` 创建以下文件，**保留已有内容**。`AGENTS.md` 会根据根目录的 `package.json`、Python 依赖清单、Go/Java/Rust 清单等自动填充技术栈、常用脚本与环境提示，作为初稿供人工继续修改：
 
 ```text
 your-project/
 ├── web3d-agent.json
-├── AGENTS.md                       # 可选，加载根目录文件
+├── AGENTS.md                       # 初始化生成的技术栈与命令初稿，可修改
 └── .web3d-agent/
     ├── rules/
     │   ├── project.md              # 初始化创建的补充规则
@@ -157,7 +158,7 @@ your-project/
     └── sessions/                   # 本地历史，建议加入 .gitignore
 ```
 
-内置规则与项目补充规则一起提供给模型。项目规则用于表达开发约束，不能撤销运行时的路径、审批和只读模式限制。规则在进程启动时加载；修改后重新启动 CLI。
+内置规则与项目补充规则一起提供给模型。项目规则用于表达开发约束，不能撤销运行时的路径、审批和只读模式限制。规则在进程启动时加载；会话内 `/init` 会立即重新加载，其他外部修改后重新启动 CLI。
 
 可以把实际项目约定写进 `project.md`：
 
@@ -226,10 +227,13 @@ your-project/
 /model <模型ID>             切换并保存默认模型
 /setup                      配置 API 地址和密钥
 /rules                      查看已加载规则来源
+/init                       生成或补全项目配置、AGENTS.md 与规则并重新加载
 /status                     查看模型、模式和会话 ID
 /sessions                   列出本工作区会话
 /resume <ID|latest>          恢复会话
 /new                        开始新会话
+/clear                      清空当前会话上下文，保留会话 ID
+/copy                       复制最近一条助手回复到系统剪贴板
 /mode <ask|auto-edit|plan>   切换模式
 /exit                       退出
 ```
