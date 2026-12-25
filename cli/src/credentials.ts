@@ -131,7 +131,9 @@ async function masterKey(directory: string, create: boolean, signal?: AbortSigna
     await atomicWrite(temporary, randomBytes(32), signal);
     checkCancelled(signal);
     try { await link(temporary, file); } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+      const code = (error as NodeJS.ErrnoException).code;
+      // Windows 下目标已存在时 link 可能返回 EISDIR 而非 EEXIST，后读校验会确认现有文件合法性。
+      if (code !== 'EEXIST' && !(process.platform === 'win32' && code === 'EISDIR')) throw error;
     }
   } finally { await unlink(temporary).catch(() => undefined); }
   return masterKey(directory, false, signal);
