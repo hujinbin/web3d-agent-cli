@@ -15,6 +15,7 @@ import { copyToClipboard, lastAssistantReply } from './clipboard.js';
 import { createSession, listSessions, readSession, saveSession } from './session.js';
 import { createTools } from './tools/index.js';
 import { inspectProject } from './tools/project.js';
+import { collectPrDescription } from './tools/git.js';
 import type { AgentConfig, AgentEvent, ApprovalRequest, PermissionMode } from './types.js';
 
 declare const __WEB3D_DSH_VERSION__: string | undefined;
@@ -41,6 +42,7 @@ web3d-agent ${version} · DSH / Three.js / Python 编程智能体
   web3d-agent sessions                     列出工作区会话
   web3d-agent doctor                       检查配置与运行环境
   web3d-agent check                        本地检查 Three.js / Python 项目
+  web3d-agent pr [--base <引用>]           生成当前分支相对基线的 PR 描述初稿
   web3d-agent setup                        配置模型接口并保存为用户默认设置
 
 选项：
@@ -51,6 +53,7 @@ web3d-agent ${version} · DSH / Three.js / Python 编程智能体
       --allow-run            本次会话允许模型执行外部命令（拥有当前用户权限）
       --max-steps <数量>      每次输入的最大模型调用次数，默认 20
       --resume <ID|latest>   恢复同一工作区的会话，文件覆盖前仍需重新读取
+      --base <引用>          pr 的基线分支，默认自动识别 origin 默认分支或 main/master
       --demo                 使用离线演示脚本，无网络请求
       --no-stream            使用非流式 JSON，供不支持 SSE 的服务使用
       --json                 run 输出 JSONL，check / doctor 输出 JSON
@@ -69,7 +72,7 @@ async function main(): Promise<void> {
       cwd: { type: 'string', short: 'C' }, model: { type: 'string', short: 'm' },
       'base-url': { type: 'string' }, mode: { type: 'string' },
       'allow-run': { type: 'boolean' }, 'max-steps': { type: 'string' },
-      resume: { type: 'string' }, demo: { type: 'boolean' },
+      resume: { type: 'string' }, base: { type: 'string' }, demo: { type: 'boolean' },
       'no-stream': { type: 'boolean' }, json: { type: 'boolean' },
       help: { type: 'boolean', short: 'h' }, version: { type: 'boolean', short: 'v' },
     },
@@ -78,9 +81,9 @@ async function main(): Promise<void> {
   if (values.version) { stdout.write(`${version}\n`); return; }
   const cwd = await realpath(values.cwd ?? process.cwd());
   const command = positionals[0] ?? 'chat';
-  if (!['init', 'chat', 'run', 'rules', 'sessions', 'doctor', 'check', 'setup'].includes(command)) throw new Error(`未知命令 ${command}。请使用 run "任务" 或 --help`);
+  if (!['init', 'chat', 'run', 'rules', 'sessions', 'doctor', 'check', 'pr', 'setup'].includes(command)) throw new Error(`未知命令 ${command}。请使用 run "任务" 或 --help`);
   if (command !== 'run' && positionals.length > 1) throw new Error(`${command} 不接受额外参数`);
-  if (values.json && !['run', 'check', 'doctor'].includes(command)) throw new Error('--json 支持 run、check 和 doctor');
+  if (values.json && !['run', 'check', 'doctor', 'pr'].includes(command)) throw new Error('--json 支持 run、check、doctor 和 pr');
   if (command === 'check') {
     const report = await inspectProject({ cwd, signal: new AbortController().signal, readState: new Map() });
     if (values.json) stdout.write(JSON.stringify(report) + '\n');
@@ -96,6 +99,15 @@ async function main(): Promise<void> {
   if (command === 'init') {
     const files = await initializeProject(cwd);
     stdout.write(files.length ? `已创建：\n${files.map(file => `  ${file}`).join('\n')}\n` : '配置和规则已存在，未覆盖文件。\n');
+    return;
+  }
+  if (command === 'pr') {
+    const report = await collectPrDescription(
+      { cwd, signal: new AbortController().signal, readState: new Map() },
+      { base: values.base },
+    );
+    if (values.json) stdout.write(JSON.stringify(report) + '\n');
+    else stdout.write(clean(report.markdown));
     return;
   }
   if (command === 'sessions') {

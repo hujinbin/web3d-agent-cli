@@ -13,7 +13,7 @@ import org.springframework.stereotype.Component;
 public class ToolPolicy {
     private static final Set<String> ALLOWED = Set.of(
             "list_files", "read_file", "search_text", "write_file", "edit_file", "run_command", "check_project",
-            "git_status", "git_diff", "git_commit", "git_branch");
+            "git_status", "git_diff", "git_commit", "git_branch", "git_pr");
     private static final Set<String> DENIED_COMMAND_PARTS = Set.of(
             "rm -rf", "del /f", "format ", "mkfs", "shutdown", "reboot", "diskpart");
     private static final Set<String> DENIED_PATH_PARTS = Set.of(".ssh", ".aws", ".kube");

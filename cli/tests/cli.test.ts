@@ -52,6 +52,30 @@ test('CLI 初始化、JSONL 离线演示和会话恢复贯通', async () => {
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
+test('CLI pr 命令输出 PR 描述 Markdown 与 JSON', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'web3d-cli-pr-'));
+  try {
+    const runGit = (...args: string[]) => exec('git', ['-c', 'user.name=tester', '-c', 'user.email=tester@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd: root, encoding: 'utf8' });
+    await runGit('init', '-q', '-b', 'main');
+    await writeFile(path.join(root, 'a.txt'), 'one\n');
+    await runGit('add', 'a.txt');
+    await runGit('commit', '-q', '-m', 'init');
+    await runGit('switch', '-q', '-c', 'feature/pr');
+    await writeFile(path.join(root, 'a.txt'), 'one\ntwo\n');
+    await runGit('add', 'a.txt');
+    await runGit('commit', '-q', '-m', 'feat: 增加内容');
+    const launch = (...args: string[]) => exec(process.execPath, [cli, '-C', root, 'pr', ...args], { timeout: 20_000, encoding: 'utf8' });
+    const text = (await launch()).stdout;
+    assert.match(text, /## 建议标题/);
+    assert.match(text, /feat: 增加内容/);
+    assert.match(text, /`a\.txt`（\+1 \/ -0）/);
+    const report = JSON.parse((await launch('--json', '--base', 'main')).stdout);
+    assert.equal(report.base, 'main');
+    assert.equal(report.empty, false);
+    assert.equal(report.commits[0].subject, 'feat: 增加内容');
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
 test('本地 check 无需模型配置，JSON 与文本均返回实际逐文件诊断', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'web3d-cli-check-'));
   try {
@@ -138,7 +162,7 @@ test('真实 CLI 经本机模型接口读取并编辑 Three.js 和 Python 文件
     assert.match(await readFile(path.join(root, 'scene.ts'), 'utf8'), /pixelRatio = 2/);
     assert.match(await readFile(path.join(root, 'api.py'), 'utf8'), /timeout = 30/);
     assert.equal(requests.length, 3);
-    assert.equal(requests[0]!.tools.length, 11);
+    assert.equal(requests[0]!.tools.length, 12);
     assert.match(requests[0]!.messages[0]!.content, /Three.js 场景开发规则/);
     assert.equal(JSON.parse(result.stdout.trim().split('\n').at(-1)!).reason, 'completed');
   } finally {

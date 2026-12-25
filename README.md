@@ -86,7 +86,7 @@ web3d-agent run "检查场景资源销毁" --base-url http://localhost:11434/v1 
 - 首次启动向导、接口模型列表、用户级默认设置和加密凭据存储，聊天内支持 `/model` 与 `/setup`。
 - 会话内斜杠命令：`/init` 生成或补全 `AGENTS.md` 与项目规则并立即重新加载，`/clear` 清空当前会话上下文，`/copy` 复制最近一条助手回复到系统剪贴板。
 - DeepSeek 思考内容 `reasoning_content` 的 JSON / SSE 采集、历史回传和会话恢复。
-- 11 个内置工具：列目录、读文件、文字搜索、写文件、精确编辑、命令执行、项目启发式检查，以及结构化 Git 工具 `git_status` / `git_diff` / `git_commit` / `git_branch`。
+- 12 个内置工具：列目录、读文件、文字搜索、写文件、精确编辑、命令执行、项目启发式检查，以及结构化 Git 工具 `git_status` / `git_diff` / `git_commit` / `git_branch` / `git_pr`。
 - Three.js、Python 后端和通用工程三组内置规则，加上目标项目的 `AGENTS.md` 与补充规则。
 - `ask`、`auto-edit`、`plan` 模式，文件编辑和命令执行分别授权。
 - 文件读取状态与 SHA-256 检查，防止覆盖读取后已变化的内容。
@@ -94,6 +94,7 @@ web3d-agent run "检查场景资源销毁" --base-url http://localhost:11434/v1 
 - 请求超时、命令超时、输出大小、模型调用轮次和上下文字符预算。
 - 不需要模型或网络的演示模式，以及本地 HTTP 模拟服务测试。
 - `check` / `check --json` 本地项目诊断，以及 `doctor --json` 运行时与配置报告。
+- `web3d-agent pr [--base <引用>] [--json]` 生成当前分支相对基线的 PR 描述初稿（建议标题、摘要、变更列表、改动文件、测试说明），只读取 `base...HEAD` 的提交与行数统计，不包含工作区未提交改动。
 - 桌面工作台：Node Agent HTTP/SSE 服务、Electron + React 三栏界面、远程审批弹窗与实时工具日志、项目文件树与只读预览、写入前 Diff 预演、任务变更 Diff、逐条接受与批量接受/回滚、跨任务按文件分组聚合与按文件接受/回滚。
 - 可选 Spring Boot 网关骨架：JPA 持久化、审批角色与 Agent 服务代理。
 
@@ -107,6 +108,10 @@ web3d-agent check -C E:\github\your-web3d-project --json
 # 查看实际安装的 DSH 版本、接口配置和规则来源
 web3d-agent doctor -C E:\github\your-web3d-project --json
 
+# 生成当前分支相对基线的 PR 描述初稿（Markdown 或 JSON）
+web3d-agent pr -C E:\github\your-web3d-project --base main
+web3d-agent pr -C E:\github\your-web3d-project --base main --json
+
 # 使用 DSH 和离线脚本体验工具执行
 web3d-agent run "检查项目结构和前后端隐患" -C E:\github\your-web3d-project --demo --json
 ```
@@ -114,6 +119,8 @@ web3d-agent run "检查项目结构和前后端隐患" -C E:\github\your-web3d-p
 `check` 可以直接运行。报告包括实际读取的源码数量、跳过原因、采样上限，以及带有 `code`、`file`、`line`、`evidence` 的检查建议。例如 `threejs.cleanup-review` 对每个含动画调用的 Three.js 文件核查显式清理线索，`python.async-blocking-review` 提示同一文件内的异步定义与阻塞调用。
 
 诊断的 `level` 为 `review`，需要结合资源所有权、框架生命周期和实际调用路径判断。`limits` 与 `coverage` 说明扫描范围，`truncated` 标记被省略的明细。`doctor --json` 返回 DSH 版本、Node 版本、模型地址、密钥是否已设置和规则来源。
+
+`pr` 默认基线优先取 `origin` 默认分支，其次检查 `main`、`master`，都没有时需要用 `--base` 指定；模型也可通过只读工具 `git_pr` 调用同一逻辑。描述仅统计 `base...HEAD` 已提交内容，单提交以提交说明作标题，多提交以分支名作标题建议；提交超过 30 条或文件超过 40 个会截断并给出提示。测试说明固定提示需人工补充实际执行的检查，不会虚构测试结果。
 
 依赖通过 `overrides.zod = "4.6.7"` 覆盖 DSH 预览包固定的旧版本。`package-lock.json` 锁定开发环境，构建时使用 esbuild 将 DSH 与修复后的 Zod 编入 CLI 入口。发布后的命令通过 Node.js 执行，构建验证包含独立目录运行。
 

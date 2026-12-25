@@ -3,7 +3,7 @@ import type { ToolDefinition } from '../../cli/src/types.js';
 // 桌面服务先做一层显式策略：CLI 自身的工作区边界和文件状态检查仍然保留。
 const ALLOWED_TOOLS = new Set([
   'list_files', 'read_file', 'search_text', 'write_file', 'edit_file', 'run_command', 'check_project',
-  'git_status', 'git_diff', 'git_commit', 'git_branch',
+  'git_status', 'git_diff', 'git_commit', 'git_branch', 'git_pr',
 ]);
 
 const DANGEROUS_COMMAND = [

@@ -7,6 +7,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { createTools } from '../src/tools/index.js';
 import { parseStatusOutput } from '../src/tools/git.js';
+import { buildPrDescription, parseCommitLines, parseNumstat } from '../src/pr.js';
 import { applyPolicy, policyError } from '../../agent-service/src/policy.js';
 import type { ToolContext } from '../src/types.js';
 
@@ -245,11 +246,133 @@ test('git_branch 创建、切换与删除分支，并拒绝非法引用名', asy
   await assert.rejects(call('git_branch', { action: 'create', name: 'ok', start_point: '@{1}' }, context), /start_point/);
 });
 
+test('PR 解析与描述模板覆盖提交、二进制文件、截断提示与空差异', () => {
+  const commits = parseCommitLines('abc1234\tfeat: 新增场景\n\t坏行\ndef5678\tfix: 修复\n');
+  assert.deepEqual(commits, [
+    { hash: 'abc1234', subject: 'feat: 新增场景' },
+    { hash: 'def5678', subject: 'fix: 修复' },
+  ]);
+  const files = parseNumstat('3\t1\ta.ts\n-\t-\tassets/logo.png\n');
+  assert.deepEqual(files, [
+    { path: 'a.ts', additions: 3, deletions: 1 },
+    { path: 'assets/logo.png', additions: null, deletions: null },
+  ]);
+
+  const single = buildPrDescription({
+    base: 'main', head: 'feature/demo', branch: 'feature/demo',
+    commits: [{ hash: 'abc1234', subject: 'feat: 新增场景' }], files, truncated: false,
+  });
+  assert.equal(single.title, 'feat: 新增场景');
+  assert.equal(single.additions, 3);
+  assert.equal(single.deletions, 1);
+  assert.equal(single.empty, false);
+  assert.match(single.markdown, /## 建议标题\n\nfeat: 新增场景/);
+  assert.match(single.markdown, /`assets\/logo\.png`（二进制）/);
+  assert.match(single.markdown, /未运行任何测试/);
+  assert.deepEqual(single.warnings, []);
+
+  const large = buildPrDescription({
+    base: 'main', head: 'feature/git-panel', branch: 'feature/git-panel',
+    commits: Array.from({ length: 31 }, (_, index) => ({ hash: `h${index}`, subject: `提交 ${index}` })),
+    files: Array.from({ length: 41 }, (_, index) => ({ path: `f${index}.ts`, additions: 1, deletions: 0 })),
+    truncated: true,
+  });
+  assert.equal(large.title, 'feature git panel');
+  assert.ok(large.warnings.some(warning => /git 输出被截断/.test(warning)));
+  assert.ok(large.warnings.some(warning => /仅展示最新 30/.test(warning)));
+  assert.ok(large.warnings.some(warning => /仅展示前 40/.test(warning)));
+  assert.match(large.markdown, /其余 1 个提交已省略/);
+  assert.match(large.markdown, /其余 1 个文件已省略/);
+
+  const empty = buildPrDescription({ base: 'main', head: 'main', branch: 'main', commits: [], files: [], truncated: false });
+  assert.equal(empty.empty, true);
+  assert.equal(empty.title, '无提交差异');
+  assert.match(empty.summary, /没有提交差异/);
+});
+
+test('git_pr 基于当前分支相对基线生成描述，忽略未提交改动并校验基线', async () => {
+  const context = await setup();
+  await fs.writeFile(path.join(context.cwd, 'a.txt'), 'one\n');
+  await git(context.cwd, 'add', 'a.txt');
+  await git(context.cwd, 'commit', '-q', '-m', 'init');
+  await git(context.cwd, 'switch', '-q', '-c', 'feature/demo');
+  await fs.writeFile(path.join(context.cwd, 'a.txt'), 'one\ntwo\n');
+  await git(context.cwd, 'add', 'a.txt');
+  await git(context.cwd, 'commit', '-q', '-m', 'feat: 扩展 a');
+  await fs.writeFile(path.join(context.cwd, 'test.txt'), 'test\n');
+  await git(context.cwd, 'add', 'test.txt');
+  await git(context.cwd, 'commit', '-q', '-m', 'test: 补充用例');
+  // 工作区未提交内容不进入 PR 描述。
+  await fs.writeFile(path.join(context.cwd, 'draft.txt'), 'draft\n');
+
+  const report = await call('git_pr', {}, context);
+  assert.equal(report.base, 'main');
+  assert.equal(report.head, 'feature/demo');
+  assert.equal(report.branch, 'feature/demo');
+  assert.equal(report.empty, false);
+  assert.equal(report.truncated, false);
+  assert.deepEqual(report.commits.map((commit: { subject: string }) => commit.subject), ['test: 补充用例', 'feat: 扩展 a']);
+  assert.deepEqual(report.files, [
+    { path: 'a.txt', additions: 1, deletions: 0 },
+    { path: 'test.txt', additions: 1, deletions: 0 },
+  ]);
+  assert.equal(report.additions, 2);
+  assert.equal(report.deletions, 0);
+  assert.equal(report.title, 'feature demo');
+  assert.match(report.markdown, /test: 补充用例/);
+  assert.match(report.markdown, /`a\.txt`（\+1 \/ -0）/);
+  assert.doesNotMatch(report.markdown, /draft\.txt/);
+
+  const explicit = await call('git_pr', { base: 'main' }, context);
+  assert.deepEqual(explicit.commits, report.commits);
+
+  await assert.rejects(call('git_pr', { base: 'no-such-ref' }, context), /基线引用不存在/);
+  await assert.rejects(call('git_pr', { base: '-x' }, context), /base 不能以 - 开头/);
+  await assert.rejects(call('git_pr', { base: 'a..b' }, context), /不符合 git 引用格式/);
+  await assert.rejects(call('git_pr', { extra: true }, context), /未知参数/);
+
+  await git(context.cwd, 'switch', '-q', 'main');
+  const noDiff = await call('git_pr', { base: 'main' }, context);
+  assert.equal(noDiff.empty, true);
+  assert.deepEqual(noDiff.commits, []);
+  assert.deepEqual(noDiff.files, []);
+  assert.match(noDiff.markdown, /没有提交差异/);
+});
+
+test('git_pr 支持自定义基线并处理 detached HEAD', async () => {
+  const cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'web3d-git-trunk-'));
+  temporary.push(cwd);
+  await git(cwd, 'init', '-q', '-b', 'trunk');
+  await git(cwd, 'config', 'user.name', 'tester');
+  await git(cwd, 'config', 'user.email', 'tester@example.invalid');
+  await git(cwd, 'config', 'commit.gpgsign', 'false');
+  const context: ToolContext = { cwd, signal: new AbortController().signal, readState: new Map() };
+  await fs.writeFile(path.join(cwd, 'a.txt'), 'one\n');
+  await git(cwd, 'add', 'a.txt');
+  await git(cwd, 'commit', '-q', '-m', 'init');
+
+  await assert.rejects(call('git_pr', {}, context), /无法确定默认基线分支/);
+  const baseTrunk = await call('git_pr', { base: 'trunk' }, context);
+  assert.equal(baseTrunk.empty, true);
+  assert.equal(baseTrunk.base, 'trunk');
+
+  await git(cwd, 'checkout', '-q', '--detach');
+  await fs.writeFile(path.join(cwd, 'b.txt'), 'b\n');
+  await git(cwd, 'add', 'b.txt');
+  await git(cwd, 'commit', '-q', '-m', 'chore: 分离提交');
+  const detached = await call('git_pr', { base: 'trunk' }, context);
+  assert.equal(detached.branch, null);
+  assert.match(detached.head, /^[0-9a-f]{7,}$/);
+  assert.equal(detached.title, 'chore: 分离提交');
+  assert.equal(detached.files.length, 1);
+});
+
 test('桌面服务策略放行 Git 工具，仍拦截受保护路径与未知工具', async () => {
   assert.equal(policyError('git_status', {}), null);
   assert.equal(policyError('git_diff', { path: 'src/scene.ts' }), null);
   assert.equal(policyError('git_commit', { message: 'demo', files: ['src/scene.ts'] }), null);
   assert.equal(policyError('git_branch', { action: 'create', name: 'feature/demo' }), null);
+  assert.equal(policyError('git_pr', { base: 'main' }), null);
   assert.equal(policyError('git_commit', { message: 'demo', files: ['.ssh/id_rsa'] }), '路径指向受保护目录，已拦截');
   assert.match(policyError('unknown_tool', {}) ?? '', /白名单/);
 

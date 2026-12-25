@@ -49,7 +49,7 @@ test('Python 线索给出实际文件、行号及证据，复用现有只读工�
   const tools = createTools();
   const tool = tools.find(item => item.name === 'check_project');
   assert.ok(tool);
-  assert.equal(tools.length, 11);
+  assert.equal(tools.length, 12);
   assert.equal(tool.kind, 'read');
   const report = await inspectProject(context);
   assert.equal(report.diagnostics.length, 2);

@@ -3,6 +3,7 @@ import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import type { ToolContext, ToolDefinition } from '../types.js';
 import { checkAbort, inputKeys, integerArg, MAX_OUTPUT_CHARS, textArg, workspacePath } from './workspace.js';
+import { buildPrDescription, parseCommitLines, parseNumstat, refValueError, type PrDescription } from '../pr.js';
 
 const str = { type: 'string' };
 
@@ -241,14 +242,6 @@ function branchNameError(name: string): string | null {
   return null;
 }
 
-function startPointError(value: string): string | null {
-  if (!value || value.length > 200) return 'start_point 长度必须为 1 到 200';
-  if (value.startsWith('-')) return 'start_point 不能以 - 开头';
-  if (!/^[A-Za-z0-9._/~^@{}-]+$/.test(value)) return 'start_point 只能包含引用名允许的字符';
-  if (value.includes('..') || value.includes('@{') || value === '@') return 'start_point 不符合 git 引用格式';
-  return null;
-}
-
 async function gitBranch(input: Record<string, unknown>, context: ToolContext): Promise<unknown> {
   inputKeys(input, ['action', 'name', 'start_point', 'timeout_ms']);
   checkAbort(context);
@@ -263,7 +256,7 @@ async function gitBranch(input: Record<string, unknown>, context: ToolContext): 
     if (input.start_point === undefined) args = ['branch', name];
     else {
       const startPoint = textArg(input, 'start_point');
-      const pointError = startPointError(startPoint);
+      const pointError = refValueError(startPoint, 'start_point');
       if (pointError) throw new Error(pointError);
       args = ['branch', name, startPoint];
     }
@@ -278,7 +271,58 @@ async function gitBranch(input: Record<string, unknown>, context: ToolContext): 
   return writeOutcome(result, 'branch', { ok: !result.aborted && !result.timedOut && result.exitCode === 0, action, name });
 }
 
-// 结构化 Git 工具：状态与 diff 只读，提交与分支操作按命令工具进入审批。
+// 自动基线优先取 origin/HEAD，其次 main/master；多个候选都不存在时要求显式指定 base。
+async function defaultPrBase(context: ToolContext): Promise<string> {
+  const originHead = await runGit(context, ['symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD'], 10_000);
+  const remoteRef = originHead.stdout.trim();
+  if (originHead.exitCode === 0 && remoteRef) return remoteRef;
+  for (const candidate of ['main', 'master']) {
+    const exists = await runGit(context, ['rev-parse', '--verify', '--quiet', `${candidate}^{commit}`], 10_000);
+    if (exists.exitCode === 0) return candidate;
+  }
+  throw new Error('无法确定默认基线分支，请用 base 指定（例如 main 或 origin/main）');
+}
+
+// 只读取提交记录与 diff 统计（numstat），不读取 diff 正文，避免大改动撑爆输出预算。
+export async function collectPrDescription(context: ToolContext, options: { base?: string } = {}): Promise<PrDescription> {
+  checkAbort(context);
+  let base: string;
+  if (options.base !== undefined) {
+    const error = refValueError(options.base, 'base');
+    if (error) throw new Error(error);
+    base = options.base;
+  } else {
+    base = await defaultPrBase(context);
+  }
+  const baseCheck = await runGit(context, ['rev-parse', '--verify', '--quiet', `${base}^{commit}`], 10_000);
+  if (baseCheck.exitCode !== 0) throw new Error(`基线引用不存在：${base}`);
+  const headRef = requireGit(await runGit(context, ['rev-parse', '--abbrev-ref', 'HEAD'], 10_000), 'rev-parse');
+  const branchRaw = headRef.stdout.trim();
+  const branch = branchRaw && branchRaw !== 'HEAD' ? branchRaw : null;
+  let head = branch;
+  if (!head) {
+    const short = requireGit(await runGit(context, ['rev-parse', '--short', 'HEAD'], 10_000), 'rev-parse');
+    head = short.stdout.trim() || 'HEAD';
+  }
+  const log = requireGit(await runGit(context, ['log', '--no-color', '--format=%h%x09%s', `${base}..HEAD`], 30_000), 'log');
+  const numstat = requireGit(await runGit(context, ['diff', '--no-color', '--no-ext-diff', '--numstat', `${base}...HEAD`], 30_000), 'diff');
+  return buildPrDescription({
+    base,
+    head,
+    branch,
+    commits: parseCommitLines(log.stdout),
+    files: parseNumstat(numstat.stdout),
+    truncated: log.truncated || numstat.truncated,
+  });
+}
+
+async function gitPr(input: Record<string, unknown>, context: ToolContext): Promise<unknown> {
+  inputKeys(input, ['base']);
+  const base = input.base === undefined ? undefined : textArg(input, 'base');
+  return await collectPrDescription(context, { base });
+}
+
+// 结构化 Git 工具：状态、diff 与 PR 描述只读，提交与分支操作按命令工具进入审批。
 export const gitTools: ToolDefinition[] = [
   {
     name: 'git_status', kind: 'read',
@@ -320,5 +364,11 @@ export const gitTools: ToolDefinition[] = [
       required: ['action', 'name'], additionalProperties: false,
     },
     execute: gitBranch,
+  },
+  {
+    name: 'git_pr', kind: 'read',
+    description: '基于当前分支相对基线的提交记录与 diff 统计生成 PR 描述初稿（建议标题、摘要、变更列表、改动文件、测试说明）。base 省略时自动识别 origin 默认分支或 main/master；只读，不读取 diff 正文，不包含工作区未提交改动。',
+    parameters: { type: 'object', properties: { base: str }, required: [], additionalProperties: false },
+    execute: gitPr,
   },
 ];
