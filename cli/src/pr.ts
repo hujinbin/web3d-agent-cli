@@ -41,7 +41,7 @@ export function refValueError(value: string, field: string): string | null {
 }
 
 // 去除终端控制字符，避免提交说明或文件路径中的特殊控制符影响输出。
-function cleanLine(value: string): string {
+export function sanitizeLine(value: string): string {
   return value.replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '').replace(/\r/g, '').replace(/\t/g, ' ').trim();
 }
 
@@ -52,9 +52,9 @@ export function parseCommitLines(raw: string): PrCommit[] {
     if (!trimmed) continue;
     const tab = trimmed.indexOf('\t');
     if (tab === -1) continue;
-    const hash = cleanLine(trimmed.slice(0, tab));
+    const hash = sanitizeLine(trimmed.slice(0, tab));
     if (!hash) continue;
-    commits.push({ hash, subject: cleanLine(trimmed.slice(tab + 1)) || '（无提交说明）' });
+    commits.push({ hash, subject: sanitizeLine(trimmed.slice(tab + 1)) || '（无提交说明）' });
   }
   return commits;
 }
@@ -66,7 +66,7 @@ export function parseNumstat(raw: string): PrFileChange[] {
     if (!line.trim()) continue;
     const parts = line.split('\t');
     if (parts.length < 3) continue;
-    const filePath = cleanLine(parts.slice(2).join('\t'));
+    const filePath = sanitizeLine(parts.slice(2).join('\t'));
     if (!filePath) continue;
     const additions = /^\d+$/.test(parts[0]!) ? Number(parts[0]) : null;
     const deletions = /^\d+$/.test(parts[1]!) ? Number(parts[1]) : null;
@@ -78,7 +78,7 @@ export function parseNumstat(raw: string): PrFileChange[] {
 function deriveTitle(branch: string | null, commits: PrCommit[]): string {
   if (!commits.length) return '无提交差异';
   if (commits.length === 1) return commits[0]!.subject;
-  const branchTitle = branch ? cleanLine(branch.replace(/[/_-]+/g, ' ')) : '';
+  const branchTitle = branch ? sanitizeLine(branch.replace(/[/_-]+/g, ' ')) : '';
   if (branchTitle && branch !== 'HEAD') return branchTitle;
   return `${commits[0]!.subject} 等 ${commits.length} 个提交`;
 }

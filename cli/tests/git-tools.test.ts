@@ -8,6 +8,7 @@ import { promisify } from 'node:util';
 import { createTools } from '../src/tools/index.js';
 import { parseStatusOutput } from '../src/tools/git.js';
 import { buildPrDescription, parseCommitLines, parseNumstat } from '../src/pr.js';
+import { buildReviewReport, isTestPath, parseAddedLines } from '../src/review.js';
 import { applyPolicy, policyError } from '../../agent-service/src/policy.js';
 import type { ToolContext } from '../src/types.js';
 
@@ -367,12 +368,135 @@ test('git_pr 支持自定义基线并处理 detached HEAD', async () => {
   assert.equal(detached.files.length, 1);
 });
 
+test('评审报告解析新增行并按路径与规则分级', () => {
+  const patch = [
+    'diff --git a/src/app.ts b/src/app.ts',
+    'index 1111111..2222222 100644',
+    '--- a/src/app.ts',
+    '+++ b/src/app.ts',
+    '@@ -10,0 +11,3 @@',
+    '+const x = eval(input);',
+    '+// TODO 清理',
+    '+console.log(x);',
+    '@@ -20 +23 @@',
+    '+password: "actual-secret-value"',
+  ].join('\n');
+  const added = parseAddedLines(patch);
+  assert.deepEqual(added, [
+    { line: 11, text: 'const x = eval(input);' },
+    { line: 12, text: '// TODO 清理' },
+    { line: 13, text: 'console.log(x);' },
+    { line: 23, text: 'password: "actual-secret-value"' },
+  ]);
+  assert.ok(isTestPath('tests/foo.test.ts'));
+  assert.ok(isTestPath('src/__tests__/a.ts'));
+  assert.equal(isTestPath('src/app.ts'), false);
+
+  const report = buildReviewReport({
+    base: 'main', head: 'feature/review', branch: 'feature/review', truncated: false,
+    files: [
+      { path: '.env', additions: 1, deletions: 0, patchScanned: true, addedLines: [] },
+      { path: 'src/app.ts', additions: 4, deletions: 0, patchScanned: true, addedLines: added },
+      { path: '.github/workflows/ci.yml', additions: 1, deletions: 0, patchScanned: true, addedLines: [] },
+      { path: 'pnpm-lock.yaml', additions: 5, deletions: 5, patchScanned: true, addedLines: [] },
+    ],
+  });
+  assert.equal(report.empty, false);
+  assert.equal(report.level, 'high');
+  const rules = report.findings.map(finding => finding.rule);
+  for (const rule of ['sensitive-file', 'dynamic-code', 'hardcoded-secret', 'todo-marker', 'infra-change', 'lockfile-change', 'missing-tests']) {
+    assert.ok(rules.includes(rule), `缺少规则 ${rule}`);
+  }
+  const secret = report.findings.find(finding => finding.rule === 'hardcoded-secret');
+  assert.equal(secret?.level, 'high');
+  assert.equal(secret?.line, 23);
+  assert.equal(report.files.find(file => file.path === '.env')?.level, 'high');
+  assert.equal(report.files.find(file => file.path === 'pnpm-lock.yaml')?.level, 'low');
+  assert.match(report.markdown, /## 代码评审报告/);
+  assert.match(report.markdown, /整体风险：高/);
+  assert.match(report.markdown, /规则 `dynamic-code`/);
+  assert.match(report.markdown, /未执行任何命令/);
+  assert.match(report.markdown, /### 检查项/);
+});
+
+test('评审报告处理二进制、未扫描文件、发现上限、截断与空变更', () => {
+  const partial = buildReviewReport({
+    base: 'main', head: 'feature/demo', branch: 'feature/demo', truncated: true,
+    files: [
+      { path: 'assets/logo.png', additions: null, deletions: null, patchScanned: false },
+      { path: 'src/plain.ts', additions: 10, deletions: 0, patchScanned: false },
+    ],
+  });
+  assert.equal(partial.unscannedFiles, 1);
+  assert.ok(partial.findings.some(finding => finding.rule === 'missing-tests'));
+  assert.match(partial.markdown, /未读取 diff 内容/);
+  assert.match(partial.markdown, /git 输出被截断/);
+  assert.match(partial.markdown, /`assets\/logo\.png`（二进制/);
+
+  const capped = buildReviewReport({
+    base: 'main', head: 'feature/demo', branch: 'feature/demo', truncated: false,
+    files: [{
+      path: 'src/a.ts', additions: 10, deletions: 0, patchScanned: true,
+      addedLines: Array.from({ length: 10 }, (_, index) => ({ line: index + 1, text: 'debugger;' })),
+    }],
+  });
+  assert.equal(capped.findings.filter(finding => finding.rule === 'debugger').length, 2);
+  assert.equal(capped.omittedFindings, 8);
+  assert.match(capped.markdown, /已省略/);
+
+  const empty = buildReviewReport({ base: 'main', head: 'main', branch: 'main', truncated: false, files: [] });
+  assert.equal(empty.empty, true);
+  assert.equal(empty.level, null);
+  assert.deepEqual(empty.findings, []);
+  assert.match(empty.markdown, /没有已提交文件变更/);
+});
+
+test('git_review 基于分支变更生成风险分级报告并校验基线', async () => {
+  const context = await setup();
+  await fs.writeFile(path.join(context.cwd, 'base.txt'), 'base\n');
+  await git(context.cwd, 'add', 'base.txt');
+  await git(context.cwd, 'commit', '-q', '-m', 'init');
+  await git(context.cwd, 'switch', '-q', '-c', 'feature/review');
+  await fs.mkdir(path.join(context.cwd, 'src'), { recursive: true });
+  await fs.writeFile(path.join(context.cwd, 'src', 'runner.ts'), 'export function run(input: string) {\n  return eval(input);\n}\n');
+  await git(context.cwd, 'add', 'src/runner.ts');
+  await git(context.cwd, 'commit', '-q', '-m', 'feat: 新增执行器');
+
+  const report = await call('git_review', {}, context);
+  assert.equal(report.base, 'main');
+  assert.equal(report.head, 'feature/review');
+  assert.equal(report.empty, false);
+  assert.equal(report.level, 'high');
+  const evalFinding = report.findings.find((finding: { rule: string }) => finding.rule === 'dynamic-code');
+  assert.equal(evalFinding.level, 'high');
+  assert.equal(evalFinding.line, 2);
+  assert.equal(evalFinding.evidence, 'return eval(input);');
+  assert.ok(report.findings.some((finding: { rule: string }) => finding.rule === 'missing-tests'));
+  assert.equal(report.files[0].path, 'src/runner.ts');
+  assert.equal(report.files[0].patchScanned, true);
+  assert.equal(report.unscannedFiles, 0);
+  assert.match(report.markdown, /## 代码评审报告/);
+  assert.match(report.markdown, /整体风险：高/);
+  assert.match(report.markdown, /规则 `dynamic-code`/);
+  assert.match(report.markdown, /不代表测试结果/);
+
+  await assert.rejects(call('git_review', { base: 'missing-base' }, context), /基线引用不存在/);
+  await assert.rejects(call('git_review', { base: '-x' }, context), /base 不能以 - 开头/);
+  await assert.rejects(call('git_review', { extra: true }, context), /未知参数/);
+
+  await git(context.cwd, 'switch', '-q', 'main');
+  const noDiff = await call('git_review', { base: 'main' }, context);
+  assert.equal(noDiff.empty, true);
+  assert.match(noDiff.markdown, /无需评审/);
+});
+
 test('桌面服务策略放行 Git 工具，仍拦截受保护路径与未知工具', async () => {
   assert.equal(policyError('git_status', {}), null);
   assert.equal(policyError('git_diff', { path: 'src/scene.ts' }), null);
   assert.equal(policyError('git_commit', { message: 'demo', files: ['src/scene.ts'] }), null);
   assert.equal(policyError('git_branch', { action: 'create', name: 'feature/demo' }), null);
   assert.equal(policyError('git_pr', { base: 'main' }), null);
+  assert.equal(policyError('git_review', { base: 'main' }), null);
   assert.equal(policyError('git_commit', { message: 'demo', files: ['.ssh/id_rsa'] }), '路径指向受保护目录，已拦截');
   assert.match(policyError('unknown_tool', {}) ?? '', /白名单/);
 

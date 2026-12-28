@@ -4,6 +4,7 @@ import path from 'node:path';
 import type { ToolContext, ToolDefinition } from '../types.js';
 import { checkAbort, inputKeys, integerArg, MAX_OUTPUT_CHARS, textArg, workspacePath } from './workspace.js';
 import { buildPrDescription, parseCommitLines, parseNumstat, refValueError, type PrDescription } from '../pr.js';
+import { buildReviewReport, parseAddedLines, REVIEW_MAX_PATCH_FILES, type ReviewFileInput, type ReviewReport } from '../review.js';
 
 const str = { type: 'string' };
 
@@ -322,6 +323,41 @@ async function gitPr(input: Record<string, unknown>, context: ToolContext): Prom
   return await collectPrDescription(context, { base });
 }
 
+// 按文件读取 `--unified=0` 的新增行做规则扫描，限制文件数与输出预算，超限文件仅按路径与行数分级。
+export async function collectReviewReport(context: ToolContext, options: { base?: string } = {}): Promise<ReviewReport> {
+  checkAbort(context);
+  const pr = await collectPrDescription(context, options);
+  const files: ReviewFileInput[] = [];
+  let truncated = pr.truncated;
+  let scanned = 0;
+  for (const file of pr.files) {
+    checkAbort(context);
+    const entry: ReviewFileInput = { path: file.path, additions: file.additions, deletions: file.deletions, patchScanned: false };
+    if (file.additions === null || file.deletions === null || scanned >= REVIEW_MAX_PATCH_FILES) {
+      files.push(entry);
+      continue;
+    }
+    scanned += 1;
+    const diff = await runGit(context, [
+      'diff', '--no-color', '--no-ext-diff', '--no-textconv', '--unified=0', `${pr.base}...HEAD`, '--', file.path,
+    ], 15_000);
+    if (diff.aborted) checkAbort(context);
+    if (diff.timedOut) { truncated = true; files.push(entry); continue; }
+    if (diff.exitCode !== 0) { files.push(entry); continue; }
+    entry.addedLines = parseAddedLines(diff.stdout);
+    entry.patchScanned = true;
+    if (diff.truncated) truncated = true;
+    files.push(entry);
+  }
+  return buildReviewReport({ base: pr.base, head: pr.head, branch: pr.branch, files, truncated });
+}
+
+async function gitReview(input: Record<string, unknown>, context: ToolContext): Promise<unknown> {
+  inputKeys(input, ['base']);
+  const base = input.base === undefined ? undefined : textArg(input, 'base');
+  return await collectReviewReport(context, { base });
+}
+
 // 结构化 Git 工具：状态、diff 与 PR 描述只读，提交与分支操作按命令工具进入审批。
 export const gitTools: ToolDefinition[] = [
   {
@@ -370,5 +406,11 @@ export const gitTools: ToolDefinition[] = [
     description: '基于当前分支相对基线的提交记录与 diff 统计生成 PR 描述初稿（建议标题、摘要、变更列表、改动文件、测试说明）。base 省略时自动识别 origin 默认分支或 main/master；只读，不读取 diff 正文，不包含工作区未提交改动。',
     parameters: { type: 'object', properties: { base: str }, required: [], additionalProperties: false },
     execute: gitPr,
+  },
+  {
+    name: 'git_review', kind: 'read',
+    description: '基于当前分支相对基线的已提交变更生成代码评审报告：按路径、改动行数与新增行启发式规则给出高/中/低风险发现、文件分级、检查项与测试建议。base 省略时自动识别 origin 默认分支或 main/master；只读，不执行命令，结论需人工确认。',
+    parameters: { type: 'object', properties: { base: str }, required: [], additionalProperties: false },
+    execute: gitReview,
   },
 ];
