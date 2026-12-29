@@ -16,6 +16,8 @@ import { createSession, listSessions, readSession, saveSession } from './session
 import { createTools } from './tools/index.js';
 import { inspectProject } from './tools/project.js';
 import { collectPrDescription, collectReviewReport } from './tools/git.js';
+import { inspectRepoMap } from './context/repoMap.js';
+import { renderRepoMapPrompt, renderRepoMapText } from './context/render.js';
 import type { AgentConfig, AgentEvent, ApprovalRequest, PermissionMode } from './types.js';
 
 declare const __WEB3D_DSH_VERSION__: string | undefined;
@@ -41,7 +43,8 @@ web3d-agent ${version} · DSH / Three.js / Python 编程智能体
   web3d-agent rules                        查看当前加载的规则
   web3d-agent sessions                     列出工作区会话
   web3d-agent doctor                       检查配置与运行环境
-  web3d-agent check                        本地检查 Three.js / Python 项目
+  web3d-agent check                        本地检查 Three.js / Python 项目并附仓库地图摘要
+  web3d-agent map                          输出预算内的项目仓库地图
   web3d-agent pr [--base <引用>]           生成当前分支相对基线的 PR 描述初稿
   web3d-agent review [--base <引用>]       输出基于已提交变更的代码评审报告初稿
   web3d-agent setup                        配置模型接口并保存为用户默认设置
@@ -57,7 +60,7 @@ web3d-agent ${version} · DSH / Three.js / Python 编程智能体
       --base <引用>          pr / review 的基线分支，默认自动识别 origin 默认分支或 main/master
       --demo                 使用离线演示脚本，无网络请求
       --no-stream            使用非流式 JSON，供不支持 SSE 的服务使用
-      --json                 run 输出 JSONL，check / doctor 输出 JSON
+      --json                 run 输出 JSONL，check / doctor / map / pr / review 输出 JSON
   -h, --help                 显示帮助
   -v, --version              显示版本
 
@@ -82,14 +85,15 @@ async function main(): Promise<void> {
   if (values.version) { stdout.write(`${version}\n`); return; }
   const cwd = await realpath(values.cwd ?? process.cwd());
   const command = positionals[0] ?? 'chat';
-  if (!['init', 'chat', 'run', 'rules', 'sessions', 'doctor', 'check', 'pr', 'review', 'setup'].includes(command)) throw new Error(`未知命令 ${command}。请使用 run "任务" 或 --help`);
+  if (!['init', 'chat', 'run', 'rules', 'sessions', 'doctor', 'check', 'map', 'pr', 'review', 'setup'].includes(command)) throw new Error(`未知命令 ${command}。请使用 run "任务" 或 --help`);
   if (command !== 'run' && positionals.length > 1) throw new Error(`${command} 不接受额外参数`);
-  if (values.json && !['run', 'check', 'doctor', 'pr', 'review'].includes(command)) throw new Error('--json 支持 run、check、doctor、pr 和 review');
+  if (values.json && !['run', 'check', 'doctor', 'map', 'pr', 'review'].includes(command)) throw new Error('--json 支持 run、check、doctor、map、pr 和 review');
   if (command === 'check') {
     const report = await inspectProject({ cwd, signal: new AbortController().signal, readState: new Map() });
     if (values.json) stdout.write(JSON.stringify(report) + '\n');
     else {
       stdout.write(clean(`项目检查 · ${cwd}\n读取源码 ${report.summary.scannedFiles} · 跳过 ${report.summary.skippedFiles} · 检查建议 ${report.summary.diagnosticsReturned}/${report.summary.diagnosticsTotal}\n`));
+      stdout.write(`仓库地图 ${report.repoMap.summary.filesListed} 个文件 · ${report.repoMap.summary.directories} 个目录 · 技术栈 ${report.repoMap.ecosystem.join('、') || '未识别'}\n`);
       stdout.write(`扫描范围 深度 ${report.limits.maxDepth} · 枚举上限 ${report.limits.maxListedFiles} · 每类源码上限 ${report.limits.maxFilesPerDomain}\n截断 ${report.truncated ? '是，请查看 --json 中的 coverage' : '否'}\n`);
       if (report.summary.skippedFiles) stdout.write(`跳过统计 ${JSON.stringify(report.summary.skippedByReason)}\n`);
       for (const item of report.diagnostics) stdout.write(clean(`\n[${item.code}] ${item.file}:${item.line}\n${item.message}\n${item.evidence}\n`));
@@ -100,6 +104,12 @@ async function main(): Promise<void> {
   if (command === 'init') {
     const files = await initializeProject(cwd);
     stdout.write(files.length ? `已创建：\n${files.map(file => `  ${file}`).join('\n')}\n` : '配置和规则已存在，未覆盖文件。\n');
+    return;
+  }
+  if (command === 'map') {
+    const report = await inspectRepoMap({ cwd, signal: new AbortController().signal, readState: new Map() });
+    if (values.json) stdout.write(JSON.stringify(report) + '\n');
+    else stdout.write(clean(renderRepoMapText(report)));
     return;
   }
   if (command === 'pr' || command === 'review') {
@@ -219,9 +229,11 @@ async function main(): Promise<void> {
   const execute = async (prompt: string) => {
     active = new AbortController();
     try {
+      // 每轮任务重新生成有界仓库地图摘要，让模型在文件变化后仍能定位入口与目录。
+      const repoMap = renderRepoMapPrompt(await inspectRepoMap({ cwd, signal: active.signal, readState: new Map() }));
       const result = await runDshAgent({
         provider, model: demo ? 'demo' : config.model, tools: createTools(), session, prompt,
-        systemPrompt: buildSystemPrompt({ cwd, mode: mode as PermissionMode, rules: loaded.rules }),
+        systemPrompt: buildSystemPrompt({ cwd, mode: mode as PermissionMode, rules: loaded.rules, repoMap }),
         mode: mode as PermissionMode, maxSteps: config.maxSteps, contextChars: config.contextChars,
         allowRun: values['allow-run'] ?? false, signal: active.signal, approve, onEvent,
         onSave: () => saveSession(session), readState,

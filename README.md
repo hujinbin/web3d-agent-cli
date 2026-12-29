@@ -86,7 +86,7 @@ web3d-agent run "检查场景资源销毁" --base-url http://localhost:11434/v1 
 - 首次启动向导、接口模型列表、用户级默认设置和加密凭据存储，聊天内支持 `/model` 与 `/setup`。
 - 会话内斜杠命令：`/init` 生成或补全 `AGENTS.md` 与项目规则并立即重新加载，`/clear` 清空当前会话上下文，`/copy` 复制最近一条助手回复到系统剪贴板。
 - DeepSeek 思考内容 `reasoning_content` 的 JSON / SSE 采集、历史回传和会话恢复。
-- 13 个内置工具：列目录、读文件、文字搜索、写文件、精确编辑、命令执行、项目启发式检查，以及结构化 Git 工具 `git_status` / `git_diff` / `git_commit` / `git_branch` / `git_pr` / `git_review`。
+- 14 个内置工具：列目录、读文件、文字搜索、写文件、精确编辑、命令执行、项目启发式检查、只读仓库地图 `repo_map`，以及结构化 Git 工具 `git_status` / `git_diff` / `git_commit` / `git_branch` / `git_pr` / `git_review`。
 - Three.js、Python 后端和通用工程三组内置规则，加上目标项目的 `AGENTS.md` 与补充规则。
 - `ask`、`auto-edit`、`plan` 模式，文件编辑和命令执行分别授权。
 - 文件读取状态与 SHA-256 检查，防止覆盖读取后已变化的内容。
@@ -94,6 +94,7 @@ web3d-agent run "检查场景资源销毁" --base-url http://localhost:11434/v1 
 - 请求超时、命令超时、输出大小、模型调用轮次和上下文字符预算。
 - 不需要模型或网络的演示模式，以及本地 HTTP 模拟服务测试。
 - `check` / `check --json` 本地项目诊断，以及 `doctor --json` 运行时与配置报告。
+- `web3d-agent map [--json]` 在输出预算内生成项目仓库地图：复用根目录清单识别给出技术栈、依赖、脚本、构建配置与约定入口，并按目录与文件类型汇总；`check` 报告与每轮系统提示复用同一份摘要。
 - `web3d-agent pr [--base <引用>] [--json]` 生成当前分支相对基线的 PR 描述初稿（建议标题、摘要、变更列表、改动文件、测试说明），只读取 `base...HEAD` 的提交与行数统计，不包含工作区未提交改动。
 - `web3d-agent review [--base <引用>] [--json]` 输出代码评审报告初稿：按路径、改动行数与新增行启发式规则给出高/中/低风险发现、文件分级、检查项与测试建议，不执行任何命令。
 - 桌面工作台：Node Agent HTTP/SSE 服务、Electron + React 三栏界面、远程审批弹窗与实时工具日志、项目文件树与只读预览、写入前 Diff 预演、任务变更 Diff、逐条接受与批量接受/回滚、跨任务按文件分组聚合与按文件接受/回滚。
@@ -105,6 +106,10 @@ web3d-agent run "检查场景资源销毁" --base-url http://localhost:11434/v1 
 # 直接检查现有 Three.js / Python 源码
 web3d-agent check -C E:\github\your-web3d-project
 web3d-agent check -C E:\github\your-web3d-project --json
+
+# 输出预算内的仓库地图（Markdown 或 JSON）
+web3d-agent map -C E:\github\your-web3d-project
+web3d-agent map -C E:\github\your-web3d-project --json
 
 # 查看实际安装的 DSH 版本、接口配置和规则来源
 web3d-agent doctor -C E:\github\your-web3d-project --json
@@ -121,7 +126,9 @@ web3d-agent review -C E:\github\your-web3d-project --base main --json
 web3d-agent run "检查项目结构和前后端隐患" -C E:\github\your-web3d-project --demo --json
 ```
 
-`check` 可以直接运行。报告包括实际读取的源码数量、跳过原因、采样上限，以及带有 `code`、`file`、`line`、`evidence` 的检查建议。例如 `threejs.cleanup-review` 对每个含动画调用的 Three.js 文件核查显式清理线索，`python.async-blocking-review` 提示同一文件内的异步定义与阻塞调用。
+`check` 可以直接运行。报告包括实际读取的源码数量、跳过原因、采样上限、仓库地图摘要，以及带有 `code`、`file`、`line`、`evidence` 的检查建议（JSON 中的 `repoMap` 字段与 `map --json` 结构一致）。例如 `threejs.cleanup-review` 对每个含动画调用的 Three.js 文件核查显式清理线索，`python.async-blocking-review` 提示同一文件内的异步定义与阻塞调用。
+
+`map` 与只读工具 `repo_map` 使用同一份有界启发式地图：最多枚举 1500 个文件（深度 5），汇总根目录依赖清单、依赖与脚本、构建配置、入口文件候选、目录与文件类型统计，上限分别为 40 个依赖、20 个目录、12 个入口与 8 类文件类型，最终 JSON 不超过 24,000 字符。超出上限时会裁剪明细并在 `coverage` 与 `truncated` 中标记；它不解析跨文件引用、不运行构建或网络查询，也不替代对具体文件的读取。任务运行时每轮会重新生成摘要并注入系统提示，供模型定位入口与命令。
 
 诊断的 `level` 为 `review`，需要结合资源所有权、框架生命周期和实际调用路径判断。`limits` 与 `coverage` 说明扫描范围，`truncated` 标记被省略的明细。`doctor --json` 返回 DSH 版本、Node 版本、模型地址、密钥是否已设置和规则来源。
 

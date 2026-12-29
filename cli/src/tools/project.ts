@@ -1,5 +1,6 @@
 import type { ToolContext } from '../types.js';
 import { checkAbort, inputKeys, MAX_OUTPUT_CHARS, readText, walkFiles, workspacePath } from './workspace.js';
+import { buildRepoMap, type RepoMapReport } from '../context/repoMap.js';
 
 const MAX_DEPTH = 5;
 const MAX_FILES = 1500;
@@ -45,6 +46,7 @@ export interface ProjectReport {
   frontend: { files: number; sampled: number; threeDetected: boolean };
   backend: { pythonFiles: number; sampled: number };
   contractFiles: string[];
+  repoMap: RepoMapReport;
   diagnostics: ProjectDiagnostic[];
   skipped: ProjectSkippedFile[];
   suggestedChecks: string[];
@@ -68,6 +70,8 @@ function updateTruncation(report: ProjectReport): void {
 export async function inspectProject(context: ToolContext, input: Record<string, unknown> = {}): Promise<ProjectReport> {
   inputKeys(input, []);
   const listing = await walkFiles(context, await workspacePath(context, '.'), MAX_DEPTH, MAX_FILES);
+  // 复用本次文件枚举生成仓库地图，不再重复遍历工作区。
+  const repoMap = await buildRepoMap(context, listing);
   const frontendFiles = listing.files.filter(file => /\.(tsx?|jsx?|vue)$/i.test(file));
   const pythonFiles = listing.files.filter(file => /\.py$/i.test(file));
   const contractFiles = listing.files.filter(file => /(?:openapi|schema|contract|pydantic)/i.test(file));
@@ -91,6 +95,7 @@ export async function inspectProject(context: ToolContext, input: Record<string,
     frontend: { files: frontendFiles.length, sampled: 0, threeDetected: false },
     backend: { pythonFiles: pythonFiles.length, sampled: 0 },
     contractFiles: contractFiles.slice(0, 20),
+    repoMap,
     diagnostics: [],
     skipped: [],
     suggestedChecks: [

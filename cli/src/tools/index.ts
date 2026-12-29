@@ -7,6 +7,7 @@ import {
 import { readFile } from './readFile.js';
 import { inspectProject } from './project.js';
 import { gitTools } from './git.js';
+import { repoMapTool } from './repoMap.js';
 
 const str = { type: 'string' };
 const schema = (properties: Record<string, unknown>, required: string[] = []): Record<string, unknown> => ({ type: 'object', properties, required, additionalProperties: false });
@@ -144,6 +145,7 @@ export function createTools(): ToolDefinition[] {
       parameters: schema({}),
       async execute(input, context) { return inspectProject(context, input); },
     },
+    repoMapTool,
     ...gitTools,
   ];
 }

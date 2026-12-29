@@ -1,4 +1,5 @@
 import { sanitizeLine } from './pr.js';
+import { CODE_FILE_PATTERN, codeLanguageLabels } from './context/languages.js';
 
 export type RiskLevel = 'high' | 'medium' | 'low';
 
@@ -78,7 +79,6 @@ const SECRET_FILE_ALLOWED = /(?:^|\/)\.env\.(?:example|sample|template)$/i;
 const MIGRATION_FILE = /(?:^|\/)(?:migrations?|sql)\/|\.sql$/i;
 const INFRA_FILE = /(?:^|\/)\.github\/workflows\/|^(?:Dockerfile|docker-compose[^/]*|Makefile)$|\.(?:sh|ps1|bat|cmd)$/i;
 const LOCK_FILE = /(?:^|\/)(?:package-lock\.json|pnpm-lock\.yaml|yarn\.lock|Cargo\.lock|poetry\.lock|Pipfile\.lock)$/i;
-const CODE_FILE = /\.(?:ts|tsx|js|jsx|mjs|cjs|py|java|go|rs|vue|svelte|php|rb|kt|swift|c|cc|cpp|h|hpp|cs)$/i;
 
 interface LineRule {
   rule: string;
@@ -191,20 +191,6 @@ function lineFindings(file: ReviewFileInput): { findings: ReviewFinding[]; omitt
   return { findings, omitted };
 }
 
-function languageLabels(files: ReviewFileInput[]): string[] {
-  const labels = new Set<string>();
-  for (const file of files) {
-    const extension = /\.([^./]+)$/.exec(file.path)?.[1]?.toLowerCase();
-    if (!extension) continue;
-    if (['ts', 'tsx', 'js', 'jsx', 'mjs', 'cjs', 'vue', 'svelte'].includes(extension)) labels.add('Node/前端');
-    else if (extension === 'py') labels.add('Python');
-    else if (extension === 'java') labels.add('Java');
-    else if (extension === 'go') labels.add('Go');
-    else if (extension === 'rs') labels.add('Rust');
-  }
-  return [...labels];
-}
-
 function formatEvidence(value: string): string {
   return value.replaceAll('`', "'");
 }
@@ -231,7 +217,7 @@ export function buildReviewReport(input: ReviewInput): ReviewReport {
   const deletions = input.files.reduce((total, file) => total + (file.deletions ?? 0), 0);
   const empty = input.files.length === 0;
   const unscannedFiles = input.files.filter(file => file.additions !== null && file.deletions !== null && file.patchScanned !== true).length;
-  const changedCode = input.files.some(file => CODE_FILE.test(file.path));
+  const changedCode = input.files.some(file => CODE_FILE_PATTERN.test(file.path));
   const changedTests = input.files.some(file => isTestPath(file.path));
   if (!empty && changedCode && !changedTests) {
     allFindings.push({
@@ -243,7 +229,7 @@ export function buildReviewReport(input: ReviewInput): ReviewReport {
   let level: RiskLevel | null = null;
   for (const finding of allFindings) level = stronger(level, finding.level);
   const highFindings = allFindings.filter(finding => finding.level === 'high').length;
-  const languages = languageLabels(input.files);
+  const languages = codeLanguageLabels(input.files.map(file => file.path));
 
   const checks = empty
     ? ['当前基线范围内没有已提交文件变更，无需评审。']

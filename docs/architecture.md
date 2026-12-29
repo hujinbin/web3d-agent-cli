@@ -10,9 +10,15 @@ cli/src/cli.ts
   ├─ setup.ts              模型发现与首次配置向导
   ├─ terminal.ts           终端提问、隐藏输入与历史处理
   ├─ credentials.ts        按接口地址绑定的本机凭据
-  ├─ rules/index.ts        内置规则 + 项目规则 → system prompt
+  ├─ rules/index.ts        内置规则 + 项目规则 → system prompt（复用清单识别）
+  ├─ context/              仓库地图与上下文索引
+  │   ├─ manifests.ts      根目录依赖清单、入口与构建配置识别
+  │   ├─ languages.ts      源码文件类型与语言标签
+  │   ├─ repoMap.ts        有界仓库地图构建与预算裁剪
+  │   └─ render.ts         地图 Markdown 与系统提示摘要渲染
   ├─ session.ts            用户轮次与配对工具消息的本地存储
   ├─ tools/project.ts      本地 check 与 check_project 的共享诊断
+  ├─ tools/repoMap.ts      只读 repo_map 工具入口
   └─ runtime/dsh.ts        DSH 运行时与接口桥接
        ├─ Cordis Context
        ├─ DSH AgentRegistry / AgentLoop
@@ -60,6 +66,17 @@ cli/src/cli.ts
 `inspectProject()` 同时服务 `check_project` 模型工具与 `web3d-agent check` 命令。检查使用有界文件枚举、源码采样和文本匹配。Three.js 清理线索按文件计算，Python 线索记录匹配行，读取失败与采样限制进入跳过统计。
 
 报告中的 `schemaVersion` 为 `1`，`summary` 提供实际读取数量，`limits` 与 `coverage` 提供覆盖范围，诊断包含稳定代码、路径、行号、证据和 `review` 级别。命令和工具共享现有路径过滤与输出预算。
+
+## 仓库地图与上下文索引
+
+`cli/src/context/` 承载上下文索引，按职责拆分：
+
+- `manifests.ts` 一次性扫描根目录清单（`package.json`、Python 清单、`go.mod`、Java 构建、`Cargo.toml` 等）与常见构建配置，输出技术栈、脚本、依赖和入口候选。`rules/index.ts` 的 `init` 模板与仓库地图共用这一实现，避免两处解析结论不一致；入口路径拒绝绝对路径、盘符、`..` 与受保护文件名。
+- `languages.ts` 统一源码扩展名模式与语言标签，供仓库地图文件类型统计与 `review.ts` 复用。
+- `repoMap.ts` 的 `buildRepoMap()` 复用 `walkFiles` 有界遍历（深度 5、最多 1500 个文件），统计深度 1–2 的目录与文件类型，合并清单入口（`lstat` 确认普通文件且非链接）与约定入口，按依赖 40、目录 20、入口 12、文件类型 8 等上限裁剪并记录 `coverage`。输出超出 24,000 字符时从末尾明细逐项移除并标记 `outputTrimmed`。`check_project` 把自己的文件枚举传入 `buildRepoMap()`，避免同一轮检查重复遍历。
+- `render.ts` 分别渲染人读 Markdown（`map` 命令）与紧凑系统提示摘要。
+
+`map` 命令与只读工具 `repo_map` 调用 `inspectRepoMap()`；`check` 报告内嵌同一份 `repoMap`，任务运行时每轮重新生成摘要并通过 `buildSystemPrompt({ repoMap })` 注入规则之前。地图只读取目录枚举与根目录清单，不解析跨文件引用、不运行构建，也不改变任何路径、审批或只读模式边界。桌面服务与 Java 网关白名单同步放行 `repo_map`。
 
 ## 验证分层
 

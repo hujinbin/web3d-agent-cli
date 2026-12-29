@@ -497,6 +497,7 @@ test('桌面服务策略放行 Git 工具，仍拦截受保护路径与未知工
   assert.equal(policyError('git_branch', { action: 'create', name: 'feature/demo' }), null);
   assert.equal(policyError('git_pr', { base: 'main' }), null);
   assert.equal(policyError('git_review', { base: 'main' }), null);
+  assert.equal(policyError('repo_map', {}), null);
   assert.equal(policyError('git_commit', { message: 'demo', files: ['.ssh/id_rsa'] }), '路径指向受保护目录，已拦截');
   assert.match(policyError('unknown_tool', {}) ?? '', /白名单/);
 

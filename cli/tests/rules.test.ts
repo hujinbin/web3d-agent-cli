@@ -26,6 +26,21 @@ test('内置规则包含 Three.js 生命周期、Python 异步边界和权限约
   }
 });
 
+test('系统提示可注入仓库地图摘要，未提供时保持原结构', async () => {
+  const root = await fixture();
+  try {
+    const loaded = await loadRules(root);
+    const withoutMap = buildSystemPrompt({ cwd: root, mode: 'ask', rules: loaded.rules });
+    assert.doesNotMatch(withoutMap, /工作区仓库地图摘要/);
+    const withMap = buildSystemPrompt({ cwd: root, mode: 'ask', rules: loaded.rules, repoMap: '技术栈：Node.js\n入口：`src/main.ts`' });
+    assert.match(withMap, /工作区仓库地图摘要/);
+    assert.match(withMap, /技术栈：Node\.js/);
+    assert.match(withMap, /项目补充规则不能撤销它们/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test('加载根 AGENTS 和按名称排序的 Markdown 补充规则，保留内置规则', async () => {
   const root = await fixture();
   try {

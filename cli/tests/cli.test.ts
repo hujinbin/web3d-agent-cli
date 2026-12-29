@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { copyFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -49,6 +49,32 @@ test('CLI 初始化、JSONL 离线演示和会话恢复贯通', async () => {
     assert.equal(session.messages.filter((message: { role: string }) => message.role === 'user').length, 2);
     assert.match((await launch('rules')).stdout, /Three.js 场景开发规则/);
     assert.match((await launch('doctor')).stdout, /DeepSeek Harness 0\.2\.1-rc\.5/);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('CLI map 命令输出仓库地图文本与 JSON', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'web3d-cli-map-'));
+  try {
+    await writeFile(path.join(root, 'package.json'), JSON.stringify({
+      name: 'demo',
+      main: 'src/index.ts',
+      scripts: { build: 'vite build' },
+      dependencies: { three: '^0.170.0' },
+    }));
+    await mkdir(path.join(root, 'src'));
+    await writeFile(path.join(root, 'src', 'index.ts'), 'export {};\n');
+    const launch = (...args: string[]) => exec(process.execPath, [cli, '-C', root, 'map', ...args], { timeout: 20_000, encoding: 'utf8' });
+    const text = (await launch()).stdout;
+    assert.match(text, /## 仓库地图/);
+    assert.match(text, /### 入口文件/);
+    assert.match(text, /`src\/index\.ts`/);
+    assert.match(text, /three@\^0\.170\.0/);
+    const report = JSON.parse((await launch('--json')).stdout);
+    assert.equal(report.schemaVersion, 1);
+    assert.ok(report.ecosystem.includes('Three.js ^0.170.0'));
+    assert.ok(report.entryFiles.some((entry: { path: string }) => entry.path === 'src/index.ts'));
+    assert.equal(report.coverage.directoriesTruncated, false);
+    assert.ok(report.scripts.some((script: { name: string }) => script.name === 'build'));
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
@@ -186,7 +212,7 @@ test('真实 CLI 经本机模型接口读取并编辑 Three.js 和 Python 文件
     assert.match(await readFile(path.join(root, 'scene.ts'), 'utf8'), /pixelRatio = 2/);
     assert.match(await readFile(path.join(root, 'api.py'), 'utf8'), /timeout = 30/);
     assert.equal(requests.length, 3);
-    assert.equal(requests[0]!.tools.length, 13);
+    assert.equal(requests[0]!.tools.length, 14);
     assert.match(requests[0]!.messages[0]!.content, /Three.js 场景开发规则/);
     assert.equal(JSON.parse(result.stdout.trim().split('\n').at(-1)!).reason, 'completed');
   } finally {
