@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { lstat, mkdir, readFile, readdir, realpath, rename, writeFile } from 'node:fs/promises';
+import { lstat, readFile, readdir, realpath, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { ensurePrivateDir } from './storage.js';
 import type { CompactionAnchor, Message, Session } from './types.js';
 
 const ID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
@@ -29,20 +30,7 @@ export function createSession(cwd: string): Session {
 }
 
 async function sessionDir(cwd: string): Promise<string> {
-  const root = await realpath(cwd);
-  // 会话存储不能跟随项目中的符号链接写到其他位置。
-  let current = root;
-  for (const part of ['.web3d-agent', 'sessions']) {
-    current = path.join(current, part);
-    try {
-      const info = await lstat(current);
-      if (info.isSymbolicLink() || !info.isDirectory()) throw new Error('会话目录必须是普通目录');
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-      await mkdir(current, { mode: 0o700 });
-    }
-  }
-  return current;
+  return ensurePrivateDir(cwd, '.web3d-agent', 'sessions');
 }
 
 export function validateMessages(input: unknown): Message[] {

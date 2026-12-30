@@ -5,9 +5,11 @@ import { loadApiKey } from '../../cli/src/credentials.js';
 import { DemoProvider } from '../../cli/src/providers/demo.js';
 import { OpenAICompatibleProvider } from '../../cli/src/providers/openai.js';
 import { buildSystemPrompt, loadRules } from '../../cli/src/rules/index.js';
+import { lastAssistantReply } from '../../cli/src/clipboard.js';
+import { recordPlan } from '../../cli/src/plans.js';
 import { readSession, saveSession } from '../../cli/src/session.js';
 import { createTools } from '../../cli/src/tools/index.js';
-import type { AgentEvent, ApprovalRequest, PermissionMode } from '../../cli/src/types.js';
+import type { AgentEvent, ApprovalRequest, PermissionMode, PlanDocument } from '../../cli/src/types.js';
 import { withChangeJournal } from './changes.js';
 import { applyPolicy } from './policy.js';
 import { DesktopStore, type ApprovalDecision, type ApprovalRecord, type TaskStatus } from './store.js';
@@ -18,6 +20,8 @@ export type ServiceEvent =
   | { type: 'approval_resolved'; approval: ApprovalRecord }
   | { type: 'task_status'; status: TaskStatus }
   | { type: 'file_change'; change: { id: string; taskId: string; path: string; tool: string; status: 'applied' | 'accepted' | 'rolled_back' } }
+  | { type: 'plan_created'; plan: PlanDocument }
+  | { type: 'plan_updated'; plan: PlanDocument }
   | { type: 'done'; reason: string }
   | { type: 'error'; message: string };
 
@@ -176,6 +180,13 @@ async function executeTask(store: DesktopStore, emit: Emit, taskId: string): Pro
       },
       readState: new Map(),
     });
+    if (task.mode === 'plan' && reason === 'completed') {
+      const reply = lastAssistantReply(chatSession.messages);
+      if (reply) {
+        const plan = await recordPlan({ cwd, sessionId: session.id, reply });
+        scoped({ type: 'plan_created', plan });
+      }
+    }
     scoped({ type: 'done', reason });
   } catch (error) {
     if (!controller.signal.aborted) scoped({ type: 'error', message: error instanceof Error ? error.message : String(error) });

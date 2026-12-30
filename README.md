@@ -97,6 +97,7 @@ web3d-agent run "检查场景资源销毁" --base-url http://localhost:11434/v1 
 - `web3d-agent map [--json]` 在输出预算内生成项目仓库地图：复用根目录清单识别给出技术栈、依赖、脚本、构建配置与约定入口，并按目录与文件类型汇总；`check` 报告与每轮系统提示复用同一份摘要。
 - `web3d-agent pr [--base <引用>] [--json]` 生成当前分支相对基线的 PR 描述初稿（建议标题、摘要、变更列表、改动文件、测试说明），只读取 `base...HEAD` 的提交与行数统计，不包含工作区未提交改动。
 - `web3d-agent review [--base <引用>] [--json]` 输出代码评审报告初稿：按路径、改动行数与新增行启发式规则给出高/中/低风险发现、文件分级、检查项与测试建议，不执行任何命令。
+- `plan` 模式产出结构化计划文档：`web3d-agent plan list/show/approve/reject/execute <ID>` 管理待确认状态，计划保存到目标项目 `.web3d-agent/plans/`（模型工具不可直接读取）；批准后在原会话执行，仍受当前模式与审批边界约束。Agent 服务提供对应的 `/api/projects/:id/plans` 查询与批准、拒绝、执行接口。
 - 桌面工作台：Node Agent HTTP/SSE 服务、Electron + React 三栏界面、远程审批弹窗与实时工具日志、项目文件树与只读预览、写入前 Diff 预演、任务变更 Diff、逐条接受与批量接受/回滚、跨任务按文件分组聚合与按文件接受/回滚。
 - 可选 Spring Boot 网关骨架：JPA 持久化、审批角色与 Agent 服务代理。
 
@@ -122,6 +123,14 @@ web3d-agent pr -C E:\github\your-web3d-project --base main --json
 web3d-agent review -C E:\github\your-web3d-project --base main
 web3d-agent review -C E:\github\your-web3d-project --base main --json
 
+# 规划模式生成待确认计划，再查看、批准并在原会话执行（演示模式）
+web3d-agent run "规划场景销毁逻辑的修改步骤" --mode plan --demo -C E:\github\your-web3d-project --json
+web3d-agent plan list -C E:\github\your-web3d-project
+web3d-agent plan show <计划ID> -C E:\github\your-web3d-project
+web3d-agent plan approve <计划ID> -C E:\github\your-web3d-project
+web3d-agent plan execute <计划ID> -C E:\github\your-web3d-project --demo --json
+web3d-agent plan reject <计划ID> -C E:\github\your-web3d-project
+
 # 使用 DSH 和离线脚本体验工具执行
 web3d-agent run "检查项目结构和前后端隐患" -C E:\github\your-web3d-project --demo --json
 ```
@@ -135,6 +144,8 @@ web3d-agent run "检查项目结构和前后端隐患" -C E:\github\your-web3d-p
 `pr` 默认基线优先取 `origin` 默认分支，其次检查 `main`、`master`，都没有时需要用 `--base` 指定；模型也可通过只读工具 `git_pr` 调用同一逻辑。描述仅统计 `base...HEAD` 已提交内容，单提交以提交说明作标题，多提交以分支名作标题建议；提交超过 30 条或文件超过 40 个会截断并给出提示。测试说明固定提示需人工补充实际执行的检查，不会虚构测试结果。
 
 `review` 与只读工具 `git_review` 使用同一基线规则，按文件扫描 `--unified=0` 的新增行，最多读取 25 个文本文件的 diff、每个文件最多扫描 400 条新增行，超过上限或二进制文件只按路径与行数分级并在报告中标注未扫描。规则覆盖凭据文件、迁移与 SQL、构建/部署脚本、锁文件、大改动/大删除、硬编码凭据、动态代码执行、HTML 注入点、`shell: true`、疑似 SQL 拼接、测试跳过标记、`debugger` 与 TODO/FIXME；发现按高/中/低排序，单文件与单规则展示数量有上限并给出省略计数。报告不会执行测试或虚构通过结果，仅作人工评审线索。
+
+`--mode plan` 完成只读规划后，CLI 与 Agent 服务会把规划回复按本地规则抽取为结构化计划文档（目标、步骤、涉及文件、验证、风险），不调用模型二次扩写；缺少对应小节时回退到编号列表或原文，涉及文件字段只保留工作区内的常规路径。计划保存在目标项目 `.web3d-agent/plans/<UUID>.json`，模型工具不能直接读取计划目录。状态流转为 `pending` → `approved` 或 `rejected`，仅 `approved` 计划可以 `execute`；执行会在计划原会话中继续对话并仍遵守当前模式与审批，不能通过 `plan execute --mode plan` 绕过。执行完成标记为 `executed`，失败或未完成则保留 `approved` 以便重试。`--json` 输出 `plan_created` 与 `plan_updated` 事件；`plan list/show/approve/reject/execute` 均支持 `--json`，`--resume` 不能覆盖计划绑定的会话。
 
 依赖通过 `overrides.zod = "4.6.7"` 覆盖 DSH 预览包固定的旧版本。`package-lock.json` 锁定开发环境，构建时使用 esbuild 将 DSH 与修复后的 Zod 编入 CLI 入口。发布后的命令通过 Node.js 执行，构建验证包含独立目录运行。
 
@@ -339,6 +350,8 @@ npm run start:service
 | `WEB3D_AGENT_SERVICE_DATA` | `~/.web3d-agent-desktop/state.json` | 项目、会话、任务、审批状态落盘位置 |
 | `WEB3D_AGENT_SERVICE_CORS_ORIGIN` | `*` | 允许的前端来源 |
 | `WEB3D_APPROVAL_TIMEOUT_MS` | `600000` | 审批等待上限，超时自动拒绝 |
+
+服务同时提供计划接口：`GET /api/projects/:id/plans` 列出项目计划，`POST /api/projects/:id/plans/:planId/approve|reject|execute` 分别批准、拒绝与在原会话发起执行（执行请求默认 `ask` 模式，可传 `mode: "auto-edit"` 与 `demo`）；未批准计划执行返回 409。任务 SSE 事件包含 `plan_created` 与 `plan_updated`。
 
 真实任务需要模型配置：先在 CLI 执行 `web3d-agent setup` 或会话内 `/setup`，或在目标项目写入 `web3d-agent.json`。桌面端勾选“离线演示”可在没有模型接口的情况下验证工具调用与审批链路。
 

@@ -3,6 +3,7 @@ import { realpath, stat } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import path from 'node:path';
 import { createSession, listSessions, readSession, saveSession } from '../../cli/src/session.js';
+import { approvePlan, listPlans, markPlanExecuted, planExecutionPrompt, readPlan, rejectPlan } from '../../cli/src/plans.js';
 import type { PermissionMode } from '../../cli/src/types.js';
 import { acceptableChange, changeStatus, groupChangesByFile, rollbackChangeBatch, rollbackFile, type ChangeStatus } from './changes.js';
 import { listProjectFiles, readProjectFile } from './files.js';
@@ -154,6 +155,54 @@ export function createHttpServer(store: DesktopStore): ReturnType<typeof createS
         const project = store.findProject(parts[2] ?? '');
         if (!project) { sendError(response, 404, '项目不存在'); return; }
         sendJson(response, 200, await listProjectFiles(project.cwd));
+        return;
+      }
+
+      // 计划文档：plan 模式任务完成后保存待确认计划，确认后在原会话发起执行。
+      if (request.method === 'GET' && parts[0] === 'api' && parts[1] === 'projects' && parts[3] === 'plans' && parts.length === 4) {
+        const project = store.findProject(parts[2] ?? '');
+        if (!project) { sendError(response, 404, '项目不存在'); return; }
+        sendJson(response, 200, { plans: await listPlans(project.cwd) });
+        return;
+      }
+
+      if (request.method === 'POST' && parts[0] === 'api' && parts[1] === 'projects' && parts[3] === 'plans' && parts.length === 6) {
+        const project = store.findProject(parts[2] ?? '');
+        if (!project) { sendError(response, 404, '项目不存在'); return; }
+        const planId = parts[4] ?? '';
+        const action = parts[5];
+        if (!['approve', 'reject', 'execute'].includes(action ?? '')) {
+          sendError(response, 400, '计划操作必须是 approve、reject 或 execute');
+          return;
+        }
+        try {
+          if (action === 'approve') {
+            const plan = await approvePlan(project.cwd, planId);
+            sendJson(response, 200, { plan });
+            return;
+          }
+          if (action === 'reject') {
+            const plan = await rejectPlan(project.cwd, planId);
+            sendJson(response, 200, { plan });
+            return;
+          }
+          const plan = await readPlan(project.cwd, planId);
+          if (plan.status !== 'approved') { sendError(response, 409, '计划尚未批准'); return; }
+          const session = store.findSession(plan.sessionId);
+          if (!session || session.projectId !== project.id) { sendError(response, 409, '计划所属会话不属于该项目'); return; }
+          const body = await readBody(request);
+          const mode = body.mode === 'auto-edit' ? 'auto-edit' : 'ask';
+          const taskId = startTask(store, emit, {
+            sessionId: plan.sessionId, projectId: project.id, prompt: planExecutionPrompt(plan),
+            mode, demo: body.demo === true,
+          });
+          if (!taskId) { sendError(response, 409, '计划所属会话已有运行中的任务，无法开始执行'); return; }
+          const updated = await markPlanExecuted(project.cwd, plan.id);
+          emit({ type: 'plan_updated', plan: updated, taskId });
+          sendJson(response, 201, { taskId, plan: updated });
+        } catch (error) {
+          sendError(response, 409, error instanceof Error ? error.message : String(error));
+        }
         return;
       }
 

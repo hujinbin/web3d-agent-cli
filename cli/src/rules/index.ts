@@ -127,7 +127,7 @@ export function buildSystemPrompt(options: { cwd: string; mode: PermissionMode; 
   const modeText: Record<PermissionMode, string> = {
     ask: '修改文件和执行命令需要由运行时取得批准。',
     'auto-edit': '运行时可以自动批准工作区文件编辑；命令是否可执行由独立审批决定。',
-    plan: '只读规划模式：不得修改文件或执行命令，只能检查项目并输出计划。',
+    plan: '只读规划模式：不得修改文件或执行命令，只能检查项目并输出计划。请用 Markdown 输出，包含「## 目标」「## 步骤」（编号列表，注明涉及文件）「## 验证」「## 风险与注意事项」小节，便于保存为可确认的计划文档。',
   };
   return [
     '你是 Web3D Agent，专注 Three.js 3D 应用与 Python 后端的编程智能体。使用用户的语言沟通。',

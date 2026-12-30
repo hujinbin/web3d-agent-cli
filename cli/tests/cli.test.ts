@@ -78,6 +78,46 @@ test('CLI map 命令输出仓库地图文本与 JSON', async () => {
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
+test('CLI plan 模式生成待确认计划，批准后在同会话执行', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'web3d-cli-plan-'));
+  try {
+    const launch = (...args: string[]) => exec(process.execPath, [cli, '-C', root, ...args], { timeout: 20_000, encoding: 'utf8' });
+    const planned = await launch('run', '规划项目清理', '--mode', 'plan', '--demo', '--json');
+    const events = planned.stdout.trim().split('\n').map(line => JSON.parse(line));
+    const created = events.find(event => event.type === 'plan_created');
+    assert.ok(created);
+    assert.equal(created.plan.status, 'pending');
+    assert.equal(events.at(-1).reason, 'completed');
+    const planId = created.plan.id as string;
+    const sessionId = events.at(-1).sessionId as string;
+
+    await assert.rejects(launch('plan', 'execute', planId, '--demo', '--json'), (error: unknown) => {
+      const failure = error as { stdout: string };
+      assert.match(JSON.parse(failure.stdout).message, /计划状态为 pending/);
+      return true;
+    });
+    const listed = JSON.parse((await launch('plan', 'list', '--json')).stdout);
+    assert.equal(listed.plans.length, 1);
+    assert.match((await launch('plan', 'show', planId)).stdout, /# 计划：/);
+    assert.match((await launch('plan', 'show', planId)).stdout, /## 步骤/);
+    const approved = JSON.parse((await launch('plan', 'approve', planId, '--json')).stdout);
+    assert.equal(approved.status, 'approved');
+    assert.ok(approved.approvedAt);
+
+    const executed = await launch('plan', 'execute', planId, '--demo', '--json');
+    const executedEvents = executed.stdout.trim().split('\n').map(line => JSON.parse(line));
+    const updated = executedEvents.find(event => event.type === 'plan_updated');
+    assert.equal(updated.plan.status, 'executed');
+    const done = executedEvents.find(event => event.type === 'done');
+    assert.equal(done.reason, 'completed');
+    assert.equal(done.sessionId, sessionId);
+    const session = JSON.parse(await readFile(path.join(root, '.web3d-agent', 'sessions', `${sessionId}.json`), 'utf8'));
+    const users = session.messages.filter((message: { role: string }) => message.role === 'user');
+    assert.equal(users.length, 2);
+    assert.match(users[1].content, /用户已确认以下计划/);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
 test('CLI pr 命令输出 PR 描述 Markdown 与 JSON', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'web3d-cli-pr-'));
   try {

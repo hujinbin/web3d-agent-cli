@@ -17,6 +17,8 @@ cli/src/cli.ts
   │   ├─ repoMap.ts        有界仓库地图构建与预算裁剪
   │   ├─ compaction.ts     上下文增量摘要、锚点与配对保护裁剪
   │   └─ render.ts         地图 Markdown 与系统提示摘要渲染
+  ├─ storage.ts            私有状态目录的安全创建与链接校验
+  ├─ plans.ts              计划文档解析、存储与状态流转
   ├─ session.ts            用户轮次与配对工具消息的本地存储
   ├─ tools/project.ts      本地 check 与 check_project 的共享诊断
   ├─ tools/repoMap.ts      只读 repo_map 工具入口
@@ -61,6 +63,14 @@ cli/src/cli.ts
 文件读取证据仅驻留当前进程。较大文件按完整行分页，最终序列化大小也计入输出预算；同一版本的全部行都被返回后才获得完整读取状态。覆盖前验证当前内容与读取版本的 SHA-256 一致；恢复历史不恢复读取授权。写入保护减少覆盖较新修改的风险，但不提供跨进程锁或完整事务。文件符号链接明确拒绝编辑，避免把重命名写入误用于替换链接本身。
 
 当前版本根据字符数约束请求，超过预算时由 `cli/src/context/compaction.ts` 按完整用户轮次移出旧历史，并从未完成工具调用保护的角度确认切分点前没有待返回调用。被移出的轮次按用户目标、工具操作与助手结论抽取为本地增量摘要，不调用模型扩写；摘要锚点记录已覆盖的会话前缀，随会话保存为可选字段 `compaction`（缺省兼容旧会话），后续请求只对新增被移出前缀追加。摘要提示计入请求预算，剩余空间不足时收缩摘要上限，当前任务超出预算仍会停止，不拆散工具调用与结果。本地原始会话历史始终保留。
+
+## 计划文档与确认执行
+
+`cli/src/plans.ts` 将 `plan` 模式的最终助手回复按本地规则抽取为 `PlanDocument`：识别「目标」「步骤」「验证」「风险与注意事项」Markdown 小节，步骤优先取步骤类小节的列表项，缺失时回退到全文编号列表或原文；涉及文件从步骤与目标中的路径提取，并经 `normalizeProjectPath()` 过滤工作区外与受保护路径。解析不调用模型扩写，缺失内容不虚构。
+
+计划保存到目标项目 `.web3d-agent/plans/<UUID>.json`，与 `session.ts` 共用 `storage.ts` 的私有目录创建逻辑：拒绝符号链接目录、文件采用临时文件替换、限制大小并校验版本、工作目录与字段约束。`.web3d-agent/plans` 与 `sessions` 一样属于内部状态，文件工具拒绝直接读取。
+
+状态流转限定为 `pending` → `approved` 或 `rejected`，仅 `approved` 可执行，完成执行后标记 `executed`。CLI 在 `plan` 模式任务完成后自动保存计划并提示，`plan list/show/approve/reject/execute` 管理状态；`execute` 强制读取计划绑定的会话，在非 `plan` 模式下把执行提示作为新用户任务交给原会话，因此仍经过现有模式权限与审批，完成后才标记 `executed`。Agent 服务在任务完成后发出范围限定的 `plan_created` 事件，提供 `GET /api/projects/:id/plans` 与 `POST .../approve|reject|execute`，执行复用 `startTask` 在计划会话继续对话并发出 `plan_updated`。服务不改变计划会话、项目归属或审批边界。
 
 ## 本地项目诊断
 

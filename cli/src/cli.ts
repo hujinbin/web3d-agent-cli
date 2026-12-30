@@ -18,7 +18,8 @@ import { inspectProject } from './tools/project.js';
 import { collectPrDescription, collectReviewReport } from './tools/git.js';
 import { inspectRepoMap } from './context/repoMap.js';
 import { renderRepoMapPrompt, renderRepoMapText } from './context/render.js';
-import type { AgentConfig, AgentEvent, ApprovalRequest, PermissionMode } from './types.js';
+import { approvePlan, formatPlanMarkdown, listPlans, markPlanExecuted, planExecutionPrompt, readPlan, recordPlan, rejectPlan } from './plans.js';
+import type { AgentConfig, AgentEvent, ApprovalRequest, PermissionMode, PlanDocument } from './types.js';
 
 declare const __WEB3D_DSH_VERSION__: string | undefined;
 declare const __WEB3D_VERSION__: string | undefined;
@@ -45,6 +46,9 @@ web3d-agent ${version} · DSH / Three.js / Python 编程智能体
   web3d-agent doctor                       检查配置与运行环境
   web3d-agent check                        本地检查 Three.js / Python 项目并附仓库地图摘要
   web3d-agent map                          输出预算内的项目仓库地图
+  web3d-agent plan list                    列出项目计划文档
+  web3d-agent plan show|approve|reject <ID> 查看、批准或拒绝待确认计划
+  web3d-agent plan execute <ID>            在已批准计划的会话中进入执行
   web3d-agent pr [--base <引用>]           生成当前分支相对基线的 PR 描述初稿
   web3d-agent review [--base <引用>]       输出基于已提交变更的代码评审报告初稿
   web3d-agent setup                        配置模型接口并保存为用户默认设置
@@ -60,7 +64,7 @@ web3d-agent ${version} · DSH / Three.js / Python 编程智能体
       --base <引用>          pr / review 的基线分支，默认自动识别 origin 默认分支或 main/master
       --demo                 使用离线演示脚本，无网络请求
       --no-stream            使用非流式 JSON，供不支持 SSE 的服务使用
-      --json                 run 输出 JSONL，check / doctor / map / pr / review 输出 JSON
+      --json                 run 输出 JSONL，check / doctor / map / pr / review / plan 输出 JSON
   -h, --help                 显示帮助
   -v, --version              显示版本
 
@@ -85,9 +89,44 @@ async function main(): Promise<void> {
   if (values.version) { stdout.write(`${version}\n`); return; }
   const cwd = await realpath(values.cwd ?? process.cwd());
   const command = positionals[0] ?? 'chat';
-  if (!['init', 'chat', 'run', 'rules', 'sessions', 'doctor', 'check', 'map', 'pr', 'review', 'setup'].includes(command)) throw new Error(`未知命令 ${command}。请使用 run "任务" 或 --help`);
-  if (command !== 'run' && positionals.length > 1) throw new Error(`${command} 不接受额外参数`);
-  if (values.json && !['run', 'check', 'doctor', 'map', 'pr', 'review'].includes(command)) throw new Error('--json 支持 run、check、doctor、map、pr 和 review');
+  if (!['init', 'chat', 'run', 'rules', 'sessions', 'doctor', 'check', 'map', 'plan', 'pr', 'review', 'setup'].includes(command)) throw new Error(`未知命令 ${command}。请使用 run "任务" 或 --help`);
+  if (command !== 'run' && command !== 'plan' && positionals.length > 1) throw new Error(`${command} 不接受额外参数`);
+  if (values.json && !['run', 'check', 'doctor', 'map', 'plan', 'pr', 'review'].includes(command)) throw new Error('--json 支持 run、check、doctor、map、plan、pr 和 review');
+  let planExecution: PlanDocument | undefined;
+  if (command === 'plan') {
+    const action = positionals[1] ?? 'list';
+    if (!['list', 'show', 'approve', 'reject', 'execute'].includes(action)) throw new Error(`未知计划操作 ${action}。请使用 plan list|show|approve|reject|execute`);
+    if (action === 'list') {
+      if (positionals.length > 2) throw new Error('plan list 不接受额外参数');
+      const plans = await listPlans(cwd);
+      if (values.json) stdout.write(JSON.stringify({ plans }) + '\n');
+      else stdout.write(plans.length ? plans.map(plan => `${plan.id}  ${plan.status}  ${plan.updatedAt}  ${plan.title}`).join('\n') + '\n' : '尚无计划。\n');
+      return;
+    }
+    const id = positionals[2];
+    if (!id) throw new Error(`plan ${action} 需要计划 ID`);
+    if (positionals.length > 3) throw new Error(`plan ${action} 只接受一个计划 ID`);
+    if (action === 'show') {
+      const plan = await readPlan(cwd, id);
+      if (values.json) stdout.write(JSON.stringify(plan) + '\n');
+      else stdout.write(clean(formatPlanMarkdown(plan)));
+      return;
+    }
+    if (action === 'approve') {
+      const plan = await approvePlan(cwd, id);
+      if (values.json) stdout.write(JSON.stringify(plan) + '\n');
+      else stdout.write(`已批准计划 ${plan.id}：${plan.title}\n使用 web3d-agent plan execute ${plan.id} 在计划会话中执行。\n`);
+      return;
+    }
+    if (action === 'reject') {
+      const plan = await rejectPlan(cwd, id);
+      if (values.json) stdout.write(JSON.stringify(plan) + '\n');
+      else stdout.write(`已拒绝计划 ${plan.id}：${plan.title}\n`);
+      return;
+    }
+    planExecution = await readPlan(cwd, id);
+    if (planExecution.status !== 'approved') throw new Error(`计划状态为 ${planExecution.status}，请先执行 web3d-agent plan approve ${id}`);
+  }
   if (command === 'check') {
     const report = await inspectProject({ cwd, signal: new AbortController().signal, readState: new Map() });
     if (values.json) stdout.write(JSON.stringify(report) + '\n');
@@ -167,12 +206,16 @@ async function main(): Promise<void> {
   }
   let mode = values.mode ?? 'ask';
   if (!['ask', 'auto-edit', 'plan'].includes(mode)) throw new Error('mode 必须是 ask、auto-edit 或 plan');
+  if (planExecution && mode === 'plan') throw new Error('执行已确认计划不能使用 plan 模式，请使用 ask 或 auto-edit');
   if (command === 'run' && !positionals.slice(1).join(' ').trim()) throw new Error('run 后需要提供任务文本');
   if (command === 'chat' && !stdin.isTTY) throw new Error('非交互终端请使用 run "任务"；运行离线演示可加 --demo');
   let demo = Boolean(values.demo);
   let provider = demo ? new DemoProvider() : new OpenAICompatibleProvider(config, apiKey);
   let session = createSession(cwd);
-  if (values.resume) {
+  if (planExecution) {
+    if (values.resume && values.resume !== planExecution.sessionId) throw new Error('plan execute 使用计划原会话，不能同时指定其他 --resume');
+    session = await readSession(cwd, planExecution.sessionId);
+  } else if (values.resume) {
     const id = values.resume === 'latest' ? (await listSessions(cwd))[0]?.id : values.resume;
     if (!id) throw new Error('没有可恢复的会话');
     session = await readSession(cwd, id);
@@ -226,8 +269,9 @@ async function main(): Promise<void> {
     catch { return false; }
   };
   const readState = new Map<string, string>();
-  const execute = async (prompt: string) => {
+  const execute = async (prompt: string): Promise<'completed' | 'max_steps' | 'aborted' | undefined> => {
     active = new AbortController();
+    const isExecution = command === 'run' || Boolean(planExecution);
     try {
       // 每轮任务重新生成有界仓库地图摘要，让模型在文件变化后仍能定位入口与目录。
       const repoMap = renderRepoMapPrompt(await inspectRepoMap({ cwd, signal: active.signal, readState: new Map() }));
@@ -238,17 +282,27 @@ async function main(): Promise<void> {
         allowRun: values['allow-run'] ?? false, signal: active.signal, approve, onEvent,
         onSave: () => saveSession(session), readState,
       });
+      if (result === 'completed' && mode === 'plan') {
+        const reply = lastAssistantReply(session.messages);
+        if (reply) {
+          const plan = await recordPlan({ cwd, sessionId: session.id, reply });
+          if (values.json) stdout.write(JSON.stringify({ type: 'plan_created', plan }) + '\n');
+          else stdout.write(`\n计划 ${plan.id} 已保存（${plan.status}）：${plan.title}\n使用 web3d-agent plan show ${plan.id} 查看，plan approve ${plan.id} 确认，plan execute ${plan.id} 执行。\n`);
+        }
+      }
       newline();
       if (values.json) stdout.write(JSON.stringify({ type: 'done', reason: result, sessionId: session.id }) + '\n');
       else stdout.write(`\n[${result === 'completed' ? '本轮结束' : result === 'aborted' ? '已取消' : '达到轮次上限，任务可能尚未完成'}] 会话 ${session.id}\n`);
-      if (result !== 'completed' && command === 'run') process.exitCode = result === 'aborted' ? 130 : 2;
+      if (result !== 'completed' && isExecution) process.exitCode = result === 'aborted' ? 130 : 2;
+      return result;
     } catch (error) {
       newline();
       const aborted = active.signal.aborted;
       const message = aborted ? '已取消任务，已完成的修改仍保留' : (error as Error).message;
       if (values.json) stdout.write(JSON.stringify({ type: 'error', message, sessionId: session.id }) + '\n');
       else process.stderr.write(`错误：${message}\n会话 ${session.id}，可用 --resume 恢复。\n`);
-      if (command === 'run') process.exitCode = aborted ? 130 : 1;
+      if (isExecution) process.exitCode = aborted ? 130 : 1;
+      return undefined;
     } finally { active = undefined; }
   };
   try {
@@ -268,6 +322,15 @@ async function main(): Promise<void> {
       for (const warning of loaded.warnings) process.stderr.write(`规则提示：${warning}\n`);
     }
     if (command === 'run') { await execute(positionals.slice(1).join(' ')); return; }
+    if (planExecution) {
+      const result = await execute(planExecutionPrompt(planExecution));
+      if (result === 'completed') {
+        const plan = await markPlanExecuted(cwd, planExecution.id);
+        if (values.json) stdout.write(JSON.stringify({ type: 'plan_updated', plan }) + '\n');
+        else stdout.write(`计划 ${plan.id} 状态更新为 ${plan.status}。\n`);
+      } else if (!values.json) stdout.write(`计划 ${planExecution.id} 保持 approved 状态，可修复问题后重新执行 plan execute。\n`);
+      return;
+    }
     while (rl) {
       let prompt: string;
       try { prompt = (await terminal!.question('\nweb3d › ')).trim(); } catch { break; }

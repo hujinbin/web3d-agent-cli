@@ -37,7 +37,7 @@ export function integerArg(input: Record<string, unknown>, key: string, fallback
 export function isBlocked(relative: string): boolean {
   const segments = relative.replaceAll('\\', '/').toLowerCase().split('/');
   if (segments.includes('.git')) return true;
-  if (segments.some((part, index) => part === '.web3d-agent' && segments[index + 1] === 'sessions')) return true;
+  if (segments.some((part, index) => part === '.web3d-agent' && (segments[index + 1] === 'sessions' || segments[index + 1] === 'plans'))) return true;
   return segments.some(part => {
     if (part === '.env' || (part.startsWith('.env.') && !/^\.env\.(example|sample|template)$/.test(part))) return true;
     return /\.(pem|key|p12|pfx|jks)$/.test(part) || /^(id_rsa|id_ed25519|credentials|\.npmrc|\.pypirc)$/.test(part);

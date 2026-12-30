@@ -61,8 +61,8 @@ async function profileFileExists(root: string, relative: string): Promise<boolea
   }
 }
 
-// 清单中的入口路径仅接受工作区内的相对路径，拒绝绝对路径、跳转与受保护文件名。
-function normalizeEntryPath(value: unknown): string | null {
+// 项目内路径仅接受工作区内的相对路径，拒绝绝对路径、跳转与受保护文件名；仓库地图与计划文档共用。
+export function normalizeProjectPath(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const cleaned = value.trim().replaceAll('\\', '/').replace(/^\.\//, '');
   if (!cleaned || cleaned.length > 200 || cleaned.includes('\0')) return null;
@@ -107,7 +107,7 @@ export async function scanProjectManifests(cwd: string): Promise<ProjectManifest
   const entryCandidates: ProjectEntryCandidate[] = [];
   const seenEntries = new Set<string>();
   const addEntry = (value: unknown, reason: string): void => {
-    const entry = normalizeEntryPath(value);
+    const entry = normalizeProjectPath(value);
     if (!entry || seenEntries.has(entry)) return;
     seenEntries.add(entry);
     entryCandidates.push({ path: entry, reason });
