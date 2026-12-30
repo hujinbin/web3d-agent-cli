@@ -215,7 +215,7 @@ async function main(): Promise<void> {
       stdout.write(`\n› ${event.name} ${clean(JSON.stringify(event.input)).slice(0, 220)}\n`);
     } else if (event.type === 'tool_end') {
       stdout.write(`${event.isError ? '✗' : '✓'} ${clean(event.result).slice(0, 650)}${event.result.length > 650 ? ' …' : ''}\n`);
-    } else if (event.type === 'context_trimmed') { newline(); stdout.write(`历史预算：本次请求移出 ${event.removed} 条旧消息；本地会话仍保留。\n`); }
+    } else if (event.type === 'context_trimmed') { newline(); stdout.write(`历史预算：本次请求移出 ${event.removed} 条旧消息${event.summarized ? '，已更新本地增量摘要锚点' : ''}；本地会话仍保留。\n`); }
     else if (event.type === 'status') { newline(); stdout.write(`\n· ${event.text}\n`); }
   };
   const approve = async (request: ApprovalRequest): Promise<boolean> => {

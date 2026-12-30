@@ -1,9 +1,27 @@
 import { randomUUID } from 'node:crypto';
 import { lstat, mkdir, readFile, readdir, realpath, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import type { Message, Session } from './types.js';
+import type { CompactionAnchor, Message, Session } from './types.js';
 
 const ID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+const COMPACTION_MAX_CHARS = 4000;
+
+function validateCompaction(input: unknown, messageCount: number): CompactionAnchor | undefined {
+  if (input === undefined) return undefined;
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('会话摘要锚点格式不正确');
+  const anchor = input as Partial<CompactionAnchor>;
+  const lines = anchor.lines;
+  if (anchor.version !== 1 ||
+      !Number.isInteger(anchor.coveredMessages) || anchor.coveredMessages! < 0 || anchor.coveredMessages! > messageCount ||
+      !Number.isInteger(anchor.removedRounds) || anchor.removedRounds! < 0 ||
+      !Number.isInteger(anchor.omittedLines) || anchor.omittedLines! < 0 ||
+      !Array.isArray(lines) || lines.length > 200 ||
+      lines.some(line => typeof line !== 'string' || line.length > 400) ||
+      lines.reduce((sum, line) => sum + line.length, 0) > COMPACTION_MAX_CHARS) {
+    throw new Error('会话摘要锚点格式不正确');
+  }
+  return input as CompactionAnchor;
+}
 
 export function createSession(cwd: string): Session {
   const now = new Date().toISOString();
@@ -56,10 +74,12 @@ export function validateMessages(input: unknown): Message[] {
 export async function saveSession(session: Session): Promise<void> {
   if (!ID.test(session.id)) throw new Error('无效会话 ID');
   validateMessages(session.messages);
+  const compaction = validateCompaction(session.compaction, session.messages.length);
   const dir = await sessionDir(session.cwd);
   session.updatedAt = new Date().toISOString();
   const temp = path.join(dir, `${session.id}.${randomUUID()}.tmp`);
-  await writeFile(temp, JSON.stringify(session, null, 2) + '\n', { mode: 0o600, flag: 'wx' });
+  const safe = { ...session, ...(compaction ? { compaction } : {}) };
+  await writeFile(temp, JSON.stringify(safe, null, 2) + '\n', { mode: 0o600, flag: 'wx' });
   await rename(temp, path.join(dir, `${session.id}.json`));
 }
 
@@ -85,6 +105,9 @@ export async function readSession(cwd: string, id: string): Promise<Session> {
     throw new Error('会话版本、标识或工作目录不匹配');
   }
   validateMessages(data.messages);
+  const compaction = validateCompaction(data.compaction, data.messages.length);
+  if (compaction) data.compaction = compaction;
+  else delete data.compaction;
   data.cwd = path.resolve(cwd);
   return data;
 }

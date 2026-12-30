@@ -104,7 +104,7 @@ export type ServiceEvent =
   | { type: 'text'; text: string }
   | { type: 'tool_start'; name: string; input: Record<string, unknown> }
   | { type: 'tool_end'; name: string; result: string; isError: boolean }
-  | { type: 'context_trimmed'; removed: number }
+  | { type: 'context_trimmed'; removed: number; summarized?: boolean }
   | { type: 'status'; text: string }
   | { type: 'approval_required'; approval: Approval }
   | { type: 'approval_resolved'; approval: Approval }

@@ -1,4 +1,5 @@
 import type { AgentEvent, ApprovalRequest, Message, ModelProvider, PermissionMode, Session, ToolDefinition } from './types.js';
+import { trimMessages } from './context/compaction.js';
 
 export interface RunOptions {
   provider: ModelProvider;
@@ -18,18 +19,9 @@ export interface RunOptions {
   readState: Map<string, string>;
 }
 
-// 只按完整用户轮次移除历史，避免工具调用与结果被分割。
+// 兼容原有导出入口，实际裁剪由上下文压缩模块统一实现并保护工具调用配对。
 export function boundContext(messages: Message[], budget: number): { messages: Message[]; removed: number } {
-  const size = (items: Message[]) => JSON.stringify(items).length;
-  let current = [...messages];
-  let removed = 0;
-  while (size(current) > budget) {
-    const next = current.findIndex((message, index) => index > 0 && message.role === 'user');
-    if (next < 0) throw new Error('当前任务已超过上下文字符预算，请缩小任务或新建会话；本工具不会截断当前工具调用');
-    removed += next;
-    current = current.slice(next);
-  }
-  return { messages: current, removed };
+  return trimMessages(messages, budget);
 }
 
 export function resultString(value: unknown): string {

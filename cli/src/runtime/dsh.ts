@@ -10,10 +10,10 @@ import SessionStore, { SessionId } from '@deepseek-ai/dsh-session';
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection';
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt';
 import ToolRuntime from '@deepseek-ai/dsh-tools';
-import { boundContext, resultString, type RunOptions } from '../agent.js';
-import type { AgentEvent, Message } from '../types.js';
+import { resultString, type RunOptions } from '../agent.js';
+import { compactContext } from '../context/compaction.js';
+import type { AgentEvent, CompactionAnchor, Message } from '../types.js';
 
-const trimNotice = '部分较早的完整对话已因预算移出当前请求。需要旧文件时请重新读取，不要假定仍有历史细节。';
 const interruptedResult = '{"error":"任务中断，此调用没有完成结果，请检查文件状态"}';
 
 function textContent(content: readonly ContentBlock[]): string {
@@ -64,6 +64,10 @@ export async function runDshAgent(options: RunOptions): Promise<'completed' | 'm
   options.session.messages.push(user);
   await options.onSave();
   if (options.signal.aborted) return 'aborted';
+  // 摘要锚点随会话持久化，跨任务与同任务多轮都只对新增被移出前缀做增量摘要。
+  let compactionAnchor: CompactionAnchor | null = options.session.compaction
+    ? structuredClone(options.session.compaction)
+    : null;
 
   const ctx = new Context();
   let handle: AgentHandle | undefined;
@@ -104,10 +108,13 @@ export async function runDshAgent(options: RunOptions): Promise<'completed' | 'm
       const current = request.messages.filter(message => message.role !== 'system' && message.role !== 'developer').map(toMessage);
       const budget = options.contextChars - systems.reduce((size, message) => size + (message.content?.length ?? 0), 0);
       if (budget < 1000) throw new Error('项目规则占用过多上下文，请精简规则或提高 contextChars');
-      let bounded = boundContext([...history, ...current], budget);
-      if (bounded.removed) {
-        bounded = boundContext([...history, ...current], budget - trimNotice.length);
-        emit({ type: 'context_trimmed', removed: bounded.removed });
+      const compacted = compactContext([...history, ...current], budget, { anchor: compactionAnchor });
+      if (compacted.removed) {
+        if (compacted.anchor) {
+          compactionAnchor = compacted.anchor;
+          options.session.compaction = structuredClone(compacted.anchor);
+        }
+        emit({ type: 'context_trimmed', removed: compacted.removed, summarized: Boolean(compacted.anchor) });
       }
       emit({ type: 'status', text: `模型调用 ${calls + 1}/${options.maxSteps}` });
       signal.throwIfAborted();
@@ -115,8 +122,8 @@ export async function runDshAgent(options: RunOptions): Promise<'completed' | 'm
       let streamed = false;
       const completion = await options.provider.complete([
         ...systems,
-        ...(bounded.removed ? [{ role: 'system' as const, content: trimNotice }] : []),
-        ...bounded.messages,
+        ...(compacted.removed ? [{ role: 'system' as const, content: compacted.notice }] : []),
+        ...compacted.messages,
       ], options.tools, signal, text => {
         streamed = true;
         emit({ type: 'text', text });

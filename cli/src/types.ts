@@ -70,8 +70,17 @@ export type AgentEvent =
   | { type: 'text'; text: string }
   | { type: 'tool_start'; name: string; input: Record<string, unknown> }
   | { type: 'tool_end'; name: string; result: string; isError: boolean }
-  | { type: 'context_trimmed'; removed: number }
+  | { type: 'context_trimmed'; removed: number; summarized?: boolean }
   | { type: 'status'; text: string };
+
+// 上下文压缩锚点：记录已摘要覆盖的会话前缀，便于跨请求增量追加而不重复摘要。
+export interface CompactionAnchor {
+  version: 1;
+  coveredMessages: number;
+  removedRounds: number;
+  omittedLines: number;
+  lines: string[];
+}
 
 export interface Session {
   version: 1;
@@ -80,4 +89,5 @@ export interface Session {
   createdAt: string;
   updatedAt: string;
   messages: Message[];
+  compaction?: CompactionAnchor;
 }

@@ -185,16 +185,22 @@ test('DSH 模型异常向上抛出，结束时不会伪报 completed', async () 
   assert.equal(f.options.session.messages.length, 1);
 });
 
-test('DSH 请求预算只移出完整历史轮次，保留当前任务并加入说明', async () => {
+test('DSH 请求预算移出完整历史轮次并携带增量摘要锚点', async () => {
   const f = fixture([toolCall('new'), final], { contextChars: 2200 });
   f.options.session.messages.push(
     { role: 'user', content: '旧任务' + 'x'.repeat(5000) }, toolCall('old').message,
     { role: 'tool', tool_call_id: 'old', content: '旧结果' }, final.message,
   );
   assert.equal(await runDshAgent(f.options), 'completed');
-  assert.equal(f.events.filter(event => event.type === 'context_trimmed').length, 2);
+  const trimmedEvents = f.events.filter(event => event.type === 'context_trimmed');
+  assert.equal(trimmedEvents.length, 2);
+  assert.ok(trimmedEvents.every(event => event.type === 'context_trimmed' && event.summarized));
   for (const request of f.requests) {
-    assert.ok(request.some(message => message.role === 'system' && message.content?.includes('完整对话')));
+    const notice = request.find(message => message.role === 'system' && message.content?.includes('完整对话'));
+    assert.ok(notice);
+    assert.match(notice.content!, /本地增量抽取摘要/);
+    assert.match(notice.content!, /轮次 1；用户「旧任务/);
+    assert.match(notice.content!, /操作 change/);
     const retained = request.filter(message => message.role !== 'system');
     assert.equal(retained[0]!.content, '执行测试');
     validateMessages(retained);
@@ -202,4 +208,30 @@ test('DSH 请求预算只移出完整历史轮次，保留当前任务并加入�
   }
   assert.equal(f.options.session.messages[0]!.content?.length, 5003);
   validateMessages(f.options.session.messages);
+  assert.ok(f.options.session.compaction);
+  assert.equal(f.options.session.compaction.coveredMessages, 4);
+  assert.equal(f.options.session.compaction.removedRounds, 1);
+  assert.equal(f.options.session.compaction.lines.length, 1);
+});
+
+test('DSH 复用会话已有摘要锚点，不为已覆盖前缀重复摘要', async () => {
+  const session = createSession(process.cwd());
+  session.messages.push(
+    { role: 'user', content: '旧任务' + 'x'.repeat(5000) }, toolCall('old').message,
+    { role: 'tool', tool_call_id: 'old', content: '旧结果' }, final.message,
+  );
+  session.compaction = {
+    version: 1, coveredMessages: 4, removedRounds: 1, omittedLines: 0,
+    lines: ['- 轮次 1；用户「已有锚点摘要」'],
+  };
+  const f = fixture([toolCall('new'), final], { contextChars: 2200, session });
+  assert.equal(await runDshAgent(f.options), 'completed');
+  for (const request of f.requests) {
+    const notice = request.find(message => message.role === 'system' && message.content?.includes('完整对话'));
+    assert.ok(notice);
+    assert.match(notice.content!, /已有锚点摘要/);
+    assert.doesNotMatch(notice.content!, /旧任务xxxx/);
+  }
+  assert.deepEqual(f.options.session.compaction?.lines, ['- 轮次 1；用户「已有锚点摘要」']);
+  assert.equal(f.options.session.compaction?.coveredMessages, 4);
 });
