@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { api, subscribeTask } from './api';
 import { buildApprovalPreview, type ApprovalPreview } from './diff';
+import { chooseDirectory } from './platform';
 import type { Approval, ChangeFileGroup, FileChange, FilePreview, FileTreeEntry, Message, PlanDocument, Project, Session, Task, TimedEvent } from './types';
 
 type PreviewTab = 'web' | 'simulator' | 'terminal' | 'files' | 'changes' | 'plans';
@@ -205,7 +206,7 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
 
   addProject: async () => {
     try {
-      const cwd = await window.desktop?.chooseDirectory() ?? window.prompt('输入项目绝对路径');
+      const cwd = await chooseDirectory();
       if (!cwd?.trim()) return;
       const name = cwd.split(/[\\/]/).filter(Boolean).at(-1) || '项目';
       const project = await api.createProject(name, cwd.trim());

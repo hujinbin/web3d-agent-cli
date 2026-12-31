@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { hasWindowControls, isMobile, windowControls } from '../platform';
 import { useWorkbench } from '../store';
 
 interface MenuItem {
@@ -21,7 +22,8 @@ export function TopBar() {
     setTheme, setDraft, selectSession, addProject, addSession } = useWorkbench();
   const [open, setOpen] = useState<string | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
-  const controls = window.desktop?.windowControls;
+  const controls = hasWindowControls() ? windowControls : null;
+  const mobile = isMobile();
 
   useEffect(() => {
     if (!open) return;
@@ -46,7 +48,7 @@ export function TopBar() {
   };
 
   const closeWindow = () => {
-    if (controls) controls.close();
+    if (controls) void controls.close();
     else window.close();
   };
 
@@ -78,7 +80,7 @@ export function TopBar() {
       items: [
         { label: '发送任务：Ctrl + Enter', info: true },
         { label: '审批：右侧卡片与弹窗', info: true },
-        { label: 'Verin 桌面工作台 v0.1.0', info: true },
+        { label: `Verin ${mobile ? '移动工作台' : '桌面工作台'} v0.1.0`, info: true },
       ],
     },
   ];
@@ -91,7 +93,7 @@ export function TopBar() {
 
   return (
     <>
-      <div className="titlebar" ref={rootRef}>
+      <div className="titlebar" ref={rootRef} data-tauri-drag-region>
         <div className="brand">
           <span className="brand-mark">V</span>
           <strong>Verin</strong>
@@ -128,11 +130,11 @@ export function TopBar() {
 
         <span className="titlebar-spacer" />
 
-        {controls ? (
+        {controls && !mobile ? (
           <div className="window-controls">
-            <button title="最小化" onClick={() => controls.minimize()}>–</button>
-            <button title="最大化 / 还原" onClick={() => controls.toggleMaximize()}>□</button>
-            <button className="close" title="关闭" onClick={() => controls.close()}>✕</button>
+            <button title="最小化" onClick={() => void controls.minimize()}>–</button>
+            <button title="最大化 / 还原" onClick={() => void controls.toggleMaximize()}>□</button>
+            <button className="close" title="关闭" onClick={() => void controls.close()}>✕</button>
           </div>
         ) : null}
       </div>

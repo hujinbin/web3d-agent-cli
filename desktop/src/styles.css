@@ -346,3 +346,20 @@ code, pre { font-family: Consolas, Menlo, monospace; }
 .approval-details { margin-bottom: 4px; }
 .approval-details summary { cursor: pointer; color: var(--muted); font-size: 11px; padding: 4px 0; }
 .approval-details[open] .approval-input { margin-top: 6px; }
+
+/* 移动端（Tauri Android/iOS）：三栏改为纵向滚动，隐藏自绘标题栏的桌面窗口控制与菜单栏。 */
+@media (max-width: 820px) {
+  .titlebar { padding: 0 8px; }
+  .menubar, .window-controls { display: none; }
+  .workspace {
+    grid-template-columns: 1fr;
+    gap: 8px;
+    padding: 8px;
+    overflow: auto;
+  }
+  .sidebar { grid-template-columns: 1fr; max-height: 34vh; }
+  .rail { display: none; }
+  .chat-panel { min-height: 60vh; }
+  .preview-panel { min-height: 50vh; }
+  .tabstrip { overflow-x: auto; }
+}

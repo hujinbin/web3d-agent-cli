@@ -11,8 +11,9 @@ agent-service/                    # Node HTTP/SSE 服务，复用 cli/src 的 ru
   src/runner.ts                   # 远程 approve 回调：暂停等待人工决策后恢复 DSH 循环
   src/policy.ts                   # 工具白名单、高危命令拦截
   src/http.ts                     # REST + SSE 接口
-desktop/                          # Electron + React + TypeScript + Vite 工作台
-  electron/                       # 主进程与目录选择 IPC
+desktop/                          # Tauri 2 + React + TypeScript + Vite 工作台（支持桌面与移动端）
+  src-tauri/                      # Tauri 2 壳、窗口配置与目录选择命令
+  src/platform.ts                 # 平台适配：窗口控制与目录选择，浏览器降级路径
   src/components/                 # 侧栏、对话、审批弹窗、右侧多面板
 spring-boot-agent-gateway/        # Spring Boot 网关骨架（JPA/审批角色/SSE 代理/工具策略）
 docker-compose.yml                # PostgreSQL + Redis；Milvus 留待 RAG 阶段
@@ -28,13 +29,16 @@ npm test
 # 2. Agent 服务（默认 127.0.0.1:8787）
 npm run dev:service
 
-# 3. 前端开发服务器（另一个终端）
+# 3. 安装桌面端依赖后启动 Tauri 桌面窗口（自动拉起 Vite 开发服务器，需 Rust 工具链）
 npm install --prefix desktop
-npm --prefix desktop run dev
+npm --prefix desktop run tauri:dev
 
-# 4. Electron 窗口（再开一个终端，指向 Vite 开发服务器）
-$env:VITE_DEV_SERVER_URL = "http://127.0.0.1:5173"
-npm --prefix desktop run electron
+# 4. 打包桌面安装包
+npm --prefix desktop run tauri:build
+
+# 5. 移动端（Android 需 Android SDK/NDK/JDK；iOS 需 macOS + Xcode）
+npm --prefix desktop run android:dev
+npm --prefix desktop run ios:dev
 ```
 
 首次运行在左侧点击“新建项目”选择目标项目目录，再新建会话。勾选“离线演示”可在没有模型接口的情况下验证工具调用与审批链路；真实任务需先在 CLI 中完成 `/setup` 或配置 `web3d-agent.json`。

@@ -74,6 +74,12 @@ cli/src/cli.ts
 
 桌面工作台在 `desktop/src/api.ts` 封装上述计划接口，`store.ts` 按当前项目加载计划并在收到 `plan_created`/`plan_updated` 事件后刷新。右侧“计划”页签（`PlansPanel.tsx`）展示计划列表与详情（目标、步骤、涉及文件、验证、风险与原始规划回复），对待确认计划提供批准与拒绝，对已批准计划在执行前切换到计划绑定的会话并发起执行任务；执行仍沿用当前模式与审批，plan 模式下按 ask 降级，运行中任务未结束时不重复发起。侧边栏“待审批”筛选与标题栏待办计数同时纳入待确认计划。
 
+## 桌面与移动端外壳（Tauri 2）
+
+`desktop/src-tauri/` 是 Tauri 2 外壳：`src/lib.rs` 暴露 `choose_directory` 命令（`tauri-plugin-dialog` 阻塞式文件夹选择）并以 `#[cfg_attr(mobile, tauri::mobile_entry_point)]` 标记移动端入口，`src/main.rs` 只负责调用 `verin_lib::run()`。`tauri.conf.json` 配置 Vite 开发/构建命令与窗口（无边框自绘标题栏）；`capabilities/default.json` 只授予主窗口最小权限（`core:default`、`dialog:allow-open`），业务命令由 Rust invoke handler 注册；`tauri.android.conf.json` 覆盖移动端窗口配置并声明 Android 最低 SDK。
+
+前端平台适配集中在 `desktop/src/platform.ts`：`chooseDirectory()` 与 `windowControls` 使用 Tauri 注入的 `window.__TAURI__`，在纯浏览器下退回提示输入路径与 `window.close()`；`isMobile()` 通过 User-Agent 判断移动端，`TopBar.tsx` 在移动端隐藏自绘窗口控制与菜单栏，`styles.css` 在 `max-width: 820px` 下把三栏改为纵向滚动布局。`api.ts` 对移动端默认使用 `10.0.2.2:8787`（Android 模拟器访问宿主机），仍可由 `VITE_API_BASE_URL` 覆盖以连接局域网内的 Agent 服务。移动端与桌面端共享同一 React 渲染层和 Agent REST/SSE 接口，不改变任何权限、审批或工作区边界。
+
 ## 本地项目诊断
 
 `inspectProject()` 同时服务 `check_project` 模型工具与 `web3d-agent check` 命令。检查使用有界文件枚举、源码采样和文本匹配。Three.js 清理线索按文件计算，Python 线索记录匹配行，读取失败与采样限制进入跳过统计。

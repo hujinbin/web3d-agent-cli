@@ -1,0 +1,14 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Verin · 项目与对话",
+        "width": 1440,
+        "height": 900,
+        "backgroundColor": "#edf1f7"
+      }
+    ]
+  }
+}

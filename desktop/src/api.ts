@@ -1,6 +1,11 @@
 import type { Approval, FileChange, FilePreview, FileTreeEntry, Message, PlanDocument, Project, ProjectChanges, Session, Task, TimedEvent } from './types';
 
-const BASE = (import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8787').replace(/\/+$/, '');
+// 移动端默认连接同一局域网内运行 Agent 服务的开发机，可用 VITE_API_BASE_URL 覆盖；
+// 桌面端仍回退到本机 127.0.0.1。
+const DEFAULT_BASE = typeof navigator !== 'undefined' && /Android|iPhone|iPad|iPod/i.test(navigator.userAgent)
+  ? 'http://10.0.2.2:8787'
+  : 'http://127.0.0.1:8787';
+const BASE = (import.meta.env.VITE_API_BASE_URL || DEFAULT_BASE).replace(/\/+$/, '');
 
 interface ApiError { error?: string }
 

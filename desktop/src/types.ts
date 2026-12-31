@@ -143,15 +143,4 @@ export type ServiceEvent =
 
 export type TimedEvent = ServiceEvent & { taskId: string; seq: number; at: string };
 
-declare global {
-  interface Window {
-    desktop?: {
-      chooseDirectory(): Promise<string | null>;
-      windowControls?: {
-        minimize(): void;
-        toggleMaximize(): void;
-        close(): void;
-      };
-    };
-  }
-}
+// 桌面 / 移动端的 Tauri 全局声明位于 ./platform-types.ts，避免重复声明。

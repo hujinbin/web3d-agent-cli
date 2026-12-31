@@ -83,6 +83,11 @@ docs/_build/
 .pybuilder/
 target/
 
+# Tauri 构建产物与移动端平台工程
+desktop/src-tauri/target/
+desktop/src-tauri/gen/
+desktop/src-tauri/.tauri/
+
 # Jupyter Notebook
 .ipynb_checkpoints
 

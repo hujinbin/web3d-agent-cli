@@ -25,9 +25,9 @@ web3d-agent-cli/
 │   └── scripts/build-cli.mjs     # esbuild 自包含构建脚本
 ├── agent-service/                # Node HTTP/SSE 服务，复用 cli/src 的运行时
 │   └── src/                      # 项目/会话/任务/审批状态，REST + SSE
-├── desktop/                      # Electron + React + Vite 桌面工作台
-│   ├── electron/                 # 主进程与目录选择 IPC
-│   └── src/                      # 三栏界面、审批弹窗、代码与预览面板
+├── desktop/                      # Tauri 2 + React + Vite 桌面与移动端工作台
+│   ├── src-tauri/                # Tauri 2 壳：窗口命令、目录选择、桌面/移动配置
+│   └── src/                      # 三栏界面、审批弹窗、代码与预览面板、平台适配
 ├── spring-boot-agent-gateway/    # Spring Boot 网关骨架（JPA + 审批角色 + SSE 代理）
 ├── docs/                         # 架构与桌面扩展说明
 ├── docker-compose.yml            # PostgreSQL + Redis；Milvus 留待 RAG 阶段
@@ -39,8 +39,9 @@ web3d-agent-cli/
 
 ```text
 CLI        独立进程，直接读写目标项目
-桌面端     Vite / Electron → Agent 服务(8787) → DSH 运行时 → 目标项目
-网关模式   Vite / Electron → Spring Boot(8080) → Agent 服务(8787) → 目标项目
+桌面端     Vite / Tauri 2 → Agent 服务(8787) → DSH 运行时 → 目标项目
+移动端     Tauri 2 Android/iOS → Agent 服务(8787，局域网或 VITE_API_BASE_URL) → DSH 运行时 → 目标项目
+网关模式   Vite / Tauri 2 → Spring Boot(8080) → Agent 服务(8787) → 目标项目
 ```
 
 ## 安装与首次配置
@@ -98,7 +99,8 @@ web3d-agent run "检查场景资源销毁" --base-url http://localhost:11434/v1 
 - `web3d-agent pr [--base <引用>] [--json]` 生成当前分支相对基线的 PR 描述初稿（建议标题、摘要、变更列表、改动文件、测试说明），只读取 `base...HEAD` 的提交与行数统计，不包含工作区未提交改动。
 - `web3d-agent review [--base <引用>] [--json]` 输出代码评审报告初稿：按路径、改动行数与新增行启发式规则给出高/中/低风险发现、文件分级、检查项与测试建议，不执行任何命令。
 - plan 模式产出结构化计划文档：web3d-agent plan list/show/approve/reject/execute <ID> 管理待确认状态，计划保存到目标项目 .web3d-agent/plans/（模型工具不可直接读取）；批准后在原会话执行，仍受当前模式与审批边界约束。Agent 服务提供对应的 /api/projects/:id/plans 查询与批准、拒绝、执行接口；桌面工作台右侧“计划”页签可查看计划文档并批准、拒绝或在原会话执行。
-- 桌面工作台：Node Agent HTTP/SSE 服务、Electron + React 三栏界面、远程审批弹窗与实时工具日志、项目文件树与只读预览、写入前 Diff 预演、任务变更 Diff、逐条接受与批量接受/回滚、跨任务按文件分组聚合与按文件接受/回滚、计划文档确认视图。
+- 桌面工作台：Node Agent HTTP/SSE 服务、Tauri 2 + React 三栏界面、远程审批弹窗与实时工具日志、项目文件树与只读预览、写入前 Diff 预演、任务变更 Diff、逐条接受与批量接受/回滚、跨任务按文件分组聚合与按文件接受/回滚、计划文档确认视图。
+- 移动端工作台：同一套 React 渲染层与 Tauri 2 壳，Android/iOS 复用相同界面；平台适配层在移动端隐藏桌面窗口控制与自绘菜单、三栏转为纵向滚动，并默认连接 `http://10.0.2.2:8787`（Android 模拟器访问宿主机）以便通过 `VITE_API_BASE_URL` 指向局域网 Agent 服务。
 - 可选 Spring Boot 网关骨架：JPA 持久化、审批角色与 Agent 服务代理。
 
 ## 检查项目与 DSH 配置
@@ -279,7 +281,7 @@ your-project/
 | 子项目 | 运行时 | 说明 |
 | --- | --- | --- |
 | CLI / Agent 服务 | Node.js 22+ | CLI 本身不依赖 Python |
-| 桌面工作台 | Node.js 22+ | Vite 渲染层 + Electron 外壳 |
+| 桌面 / 移动工作台 | Node.js 22+ + Rust（Tauri 2） | Vite 渲染层 + Tauri 2 外壳，Android/iOS 需系统 WebView 与对应构建工具 |
 | Spring Boot 网关 | JDK 17 + Maven 3.9+ | 可选，仅网关模式需要 |
 | PostgreSQL / Redis | Docker Compose | 可选，仅网关模式需要 |
 
@@ -303,6 +305,9 @@ npm ci --prefix desktop
 | `npm run start:service` | 运行 `dist/agent-service/src/index.js` |
 | `npm run dev:desktop` | 启动桌面端 Vite 开发服务器（`127.0.0.1:5173`） |
 | `npm run build:desktop` | 类型检查并构建桌面端渲染层到 `desktop/dist` |
+| `npm --prefix desktop run tauri:dev` / `tauri:build` | 开发 / 打包 Tauri 2 桌面应用 |
+| `npm --prefix desktop run android:dev` / `android:build` | 开发 / 打包 Android 移动应用 |
+| `npm --prefix desktop run ios:dev` / `ios:build` | 开发 / 打包 iOS 移动应用 |
 
 `npm run typecheck` 覆盖 `cli/src`、`cli/tests` 和 `agent-service/src`；桌面端使用自己的 `desktop/tsconfig.json`，在 `build:desktop` 中执行类型检查。
 
@@ -355,35 +360,46 @@ npm run start:service
 
 真实任务需要模型配置：先在 CLI 执行 `web3d-agent setup` 或会话内 `/setup`，或在目标项目写入 `web3d-agent.json`。桌面端勾选“离线演示”可在没有模型接口的情况下验证工具调用与审批链路。
 
-### 3. 桌面工作台（Electron + React + Vite）
+### 3. 桌面 / 移动工作台（Tauri 2 + React + Vite）
 
-按依赖顺序启动 Agent 服务、Vite 开发服务器和 Electron 窗口（各占一个终端）：
+桌面端需要 **Rust 工具链**（`rustup` + Tauri 2 依赖）以及 Windows 上的 MSVC Build Tools。移动端还需要 Android SDK/NDK + JDK（Android）或 Xcode（iOS，仅 macOS）。
+
+按依赖顺序启动 Agent 服务与 Tauri 开发窗口：
 
 ```powershell
 # 终端 1：Agent 服务
 npm run dev:service
 
-# 终端 2：Vite 开发服务器 http://127.0.0.1:5173
-npm run dev:desktop
-
-# 终端 3：Electron 窗口加载 Vite 地址
-$env:VITE_DEV_SERVER_URL = "http://127.0.0.1:5173"
-npm --prefix desktop run electron
+# 终端 2：Tauri 桌面开发窗口（自动启动 Vite 开发服务器）
+npm --prefix desktop run tauri:dev
 ```
 
-构建：
+打包桌面应用：
 
 ```powershell
-npm run build:desktop   # tsc --noEmit + vite build → desktop/dist
+npm --prefix desktop run tauri:build   # 产出安装包到 desktop/src-tauri/target/release/bundle
 ```
 
-Electron 在未设置 `VITE_DEV_SERVER_URL`（或 `NODE_ENV=production`）时直接加载 `desktop/dist/index.html`，所以构建后可以执行 `npm --prefix desktop run electron` 离线打开界面。仓库当前未配置 electron-builder 或安装包签名，`build:desktop` 只产出渲染层 bundle，不生成 `.exe` / `.dmg` 安装包。
+移动端：
+
+```powershell
+# Android：初始化平台工程后开发/打包（需 Android SDK、NDK、JDK）
+npm --prefix desktop run android:init
+npm --prefix desktop run android:dev
+npm --prefix desktop run android:build
+
+# iOS：需 macOS + Xcode
+npm --prefix desktop run ios:init
+npm --prefix desktop run ios:dev
+```
+
+Tauri 2 壳通过 `desktop/src-tauri/tauri.conf.json` 配置（`decorations: false` 保持自绘标题栏，`beforeDevCommand` 启动 Vite），移动端通过 `src-tauri/tauri.android.conf.json` 覆盖窗口配置并声明最低 SDK 24。前端平台适配集中在 `desktop/src/platform.ts`：窗口控制与目录选择使用 Tauri 注入的 `window.__TAURI__`，纯浏览器下后退到提示输入路径；目录选择后端命令为 `choose_directory`（`tauri-plugin-dialog`）。移动端默认 API 基址为 `http://10.0.2.2:8787`，可通过 `VITE_API_BASE_URL` 指向局域网内的 Agent 服务；移动端无桌面窗口控制按钮，界面在窄屏下改为纵向滚动布局。
 
 前端构建时可指定连接地址：
 
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
-| `VITE_API_BASE_URL` | `http://127.0.0.1:8787` | Node Agent 服务地址；网关模式下改为 `http://127.0.0.1:8080` |
+| `VITE_API_BASE_URL` | 桌面 `http://127.0.0.1:8787` / 移动 `http://10.0.2.2:8787` | Node Agent 服务地址；网关模式下改为 `http://127.0.0.1:8080` |
 | `VITE_API_USERNAME` / `VITE_API_PASSWORD` | 空 | 连接 Spring Boot 网关时使用的 Basic 凭据 |
 
 ### 4. Spring Boot 网关（可选）
@@ -435,8 +451,8 @@ npm run build:desktop
 | 目标 | 需要启动的进程 |
 | --- | --- |
 | 只用终端 | CLI |
-| 桌面 + Node 服务 | Agent 服务 + Vite（+ Electron） |
-| 桌面 + 网关 | Docker（PostgreSQL/Redis）+ Agent 服务 + 网关 + Vite/Electron |
+| 桌面 + Node 服务 | Agent 服务 + Vite（+ Tauri 2） |
+| 桌面 + 网关 | Docker（PostgreSQL/Redis）+ Agent 服务 + 网关 + Vite/Tauri 2 |
 
 ## 测试与验证
 
