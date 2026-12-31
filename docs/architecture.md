@@ -72,6 +72,8 @@ cli/src/cli.ts
 
 状态流转限定为 `pending` → `approved` 或 `rejected`，仅 `approved` 可执行，完成执行后标记 `executed`。CLI 在 `plan` 模式任务完成后自动保存计划并提示，`plan list/show/approve/reject/execute` 管理状态；`execute` 强制读取计划绑定的会话，在非 `plan` 模式下把执行提示作为新用户任务交给原会话，因此仍经过现有模式权限与审批，完成后才标记 `executed`。Agent 服务在任务完成后发出范围限定的 `plan_created` 事件，提供 `GET /api/projects/:id/plans` 与 `POST .../approve|reject|execute`，执行复用 `startTask` 在计划会话继续对话并发出 `plan_updated`。服务不改变计划会话、项目归属或审批边界。
 
+桌面工作台在 `desktop/src/api.ts` 封装上述计划接口，`store.ts` 按当前项目加载计划并在收到 `plan_created`/`plan_updated` 事件后刷新。右侧“计划”页签（`PlansPanel.tsx`）展示计划列表与详情（目标、步骤、涉及文件、验证、风险与原始规划回复），对待确认计划提供批准与拒绝，对已批准计划在执行前切换到计划绑定的会话并发起执行任务；执行仍沿用当前模式与审批，plan 模式下按 ask 降级，运行中任务未结束时不重复发起。侧边栏“待审批”筛选与标题栏待办计数同时纳入待确认计划。
+
 ## 本地项目诊断
 
 `inspectProject()` 同时服务 `check_project` 模型工具与 `web3d-agent check` 命令。检查使用有界文件枚举、源码采样和文本匹配。Three.js 清理线索按文件计算，Python 线索记录匹配行，读取失败与采样限制进入跳过统计。

@@ -22,13 +22,15 @@ function relative(iso: string): string {
 export function Sidebar() {
   const { projects, sessions, currentProjectId, currentSessionId, approvals, selectProject, selectSession, addProject, addSession } = useWorkbench();
   const [tab, setTab] = useState<'all' | 'pending' | 'unread' | 'done'>('all');
+  const plans = useWorkbench(state => state.plans);
   const [active, setActive] = useState('对话');
 
   useEffect(() => { void useWorkbench.getState().refreshApprovals(); }, []);
 
   const currentProject = projects.find(project => project.id === currentProjectId);
   const visible = sessions.filter(session => {
-    if (tab === 'pending') return approvals.some(approval => approval.sessionId === session.id);
+    if (tab === 'pending') return approvals.some(approval => approval.sessionId === session.id) ||
+      plans.some(plan => plan.sessionId === session.id && plan.status === 'pending');
     if (tab === 'unread') return session.id === currentSessionId;
     if (tab === 'done') return !approvals.some(approval => approval.sessionId === session.id);
     return true;

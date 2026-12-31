@@ -97,8 +97,8 @@ web3d-agent run "检查场景资源销毁" --base-url http://localhost:11434/v1 
 - `web3d-agent map [--json]` 在输出预算内生成项目仓库地图：复用根目录清单识别给出技术栈、依赖、脚本、构建配置与约定入口，并按目录与文件类型汇总；`check` 报告与每轮系统提示复用同一份摘要。
 - `web3d-agent pr [--base <引用>] [--json]` 生成当前分支相对基线的 PR 描述初稿（建议标题、摘要、变更列表、改动文件、测试说明），只读取 `base...HEAD` 的提交与行数统计，不包含工作区未提交改动。
 - `web3d-agent review [--base <引用>] [--json]` 输出代码评审报告初稿：按路径、改动行数与新增行启发式规则给出高/中/低风险发现、文件分级、检查项与测试建议，不执行任何命令。
-- `plan` 模式产出结构化计划文档：`web3d-agent plan list/show/approve/reject/execute <ID>` 管理待确认状态，计划保存到目标项目 `.web3d-agent/plans/`（模型工具不可直接读取）；批准后在原会话执行，仍受当前模式与审批边界约束。Agent 服务提供对应的 `/api/projects/:id/plans` 查询与批准、拒绝、执行接口。
-- 桌面工作台：Node Agent HTTP/SSE 服务、Electron + React 三栏界面、远程审批弹窗与实时工具日志、项目文件树与只读预览、写入前 Diff 预演、任务变更 Diff、逐条接受与批量接受/回滚、跨任务按文件分组聚合与按文件接受/回滚。
+- plan 模式产出结构化计划文档：web3d-agent plan list/show/approve/reject/execute <ID> 管理待确认状态，计划保存到目标项目 .web3d-agent/plans/（模型工具不可直接读取）；批准后在原会话执行，仍受当前模式与审批边界约束。Agent 服务提供对应的 /api/projects/:id/plans 查询与批准、拒绝、执行接口；桌面工作台右侧“计划”页签可查看计划文档并批准、拒绝或在原会话执行。
+- 桌面工作台：Node Agent HTTP/SSE 服务、Electron + React 三栏界面、远程审批弹窗与实时工具日志、项目文件树与只读预览、写入前 Diff 预演、任务变更 Diff、逐条接受与批量接受/回滚、跨任务按文件分组聚合与按文件接受/回滚、计划文档确认视图。
 - 可选 Spring Boot 网关骨架：JPA 持久化、审批角色与 Agent 服务代理。
 
 ## 检查项目与 DSH 配置

@@ -1,4 +1,4 @@
-import type { Approval, FileChange, FilePreview, FileTreeEntry, Message, Project, ProjectChanges, Session, Task, TimedEvent } from './types';
+import type { Approval, FileChange, FilePreview, FileTreeEntry, Message, PlanDocument, Project, ProjectChanges, Session, Task, TimedEvent } from './types';
 
 const BASE = (import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8787').replace(/\/+$/, '');
 
@@ -60,6 +60,18 @@ export const api = {
   rollbackProjectChanges: (projectId: string, path: string) =>
     request<{ rolledBack: string[]; failed: Array<{ id: string; path: string; error: string }> }>(
       `/api/projects/${projectId}/changes/rollback`, { method: 'POST', body: JSON.stringify({ path }) }),
+  // 计划文档：查询项目计划，批准/拒绝，确认后由服务在原会话发起执行任务。
+  listProjectPlans: async (projectId: string) =>
+    (await request<{ plans: PlanDocument[] }>(`/api/projects/${projectId}/plans`)).plans,
+  approvePlan: async (projectId: string, planId: string) =>
+    (await request<{ plan: PlanDocument }>(`/api/projects/${projectId}/plans/${planId}/approve`, { method: 'POST', body: '{}' })).plan,
+  rejectPlan: async (projectId: string, planId: string) =>
+    (await request<{ plan: PlanDocument }>(`/api/projects/${projectId}/plans/${planId}/reject`, { method: 'POST', body: '{}' })).plan,
+  executePlan: (projectId: string, planId: string, input: { mode: 'ask' | 'auto-edit' | 'plan'; demo: boolean }) =>
+    request<{ taskId: string; plan: PlanDocument }>(`/api/projects/${projectId}/plans/${planId}/execute`, {
+      method: 'POST',
+      body: JSON.stringify({ mode: input.mode === 'auto-edit' ? 'auto-edit' : 'ask', demo: input.demo }),
+    }),
   createTask: async (input: { sessionId: string; projectId: string; prompt: string; mode: string; demo: boolean }) =>
     (await request<{ taskId: string }>('/api/tasks', { method: 'POST', body: JSON.stringify(input) })).taskId,
   cancelTask: (taskId: string) => request<{ ok: boolean }>(`/api/tasks/${taskId}/cancel`, { method: 'POST' }),

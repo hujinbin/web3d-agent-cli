@@ -3,6 +3,7 @@ import { Terminal } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
 import { ChangesPanel } from './ChangesPanel';
 import { FilePanel } from './FilePanel';
+import { PlansPanel } from './PlansPanel';
 import { useWorkbench } from '../store';
 
 function WebPreview() {
@@ -65,6 +66,8 @@ function TerminalPreview() {
       else if (event.type === 'tool_start') terminal.current?.writeln(`\x1b[33m$ ${event.name}\x1b[0m ${JSON.stringify(event.input).slice(0, 160)}`);
       else if (event.type === 'tool_end') terminal.current?.writeln(`${event.isError ? '\x1b[31m' : '\x1b[32m'}${event.name}\x1b[0m ${String(event.result).slice(0, 300).replace(/\n/g, ' ')}`);
       else if (event.type === 'approval_required') terminal.current?.writeln(`\x1b[35m[审批] ${event.approval.tool}\x1b[0m`);
+      else if (event.type === 'plan_created') terminal.current?.writeln(`\x1b[36m[计划] ${event.plan.title}（${event.plan.status}）\x1b[0m`);
+      else if (event.type === 'plan_updated') terminal.current?.writeln(`\x1b[36m[计划] ${event.plan.title} → ${event.plan.status}\x1b[0m`);
       else if (event.type === 'error') terminal.current?.writeln(`\x1b[31m[错误] ${event.message}\x1b[0m`);
       else if (event.type === 'done') terminal.current?.writeln(`\x1b[32m完成：${event.reason}\x1b[0m`);
     }
@@ -74,7 +77,7 @@ function TerminalPreview() {
 }
 
 export function PreviewPanel() {
-  const { previewTab, setPreviewTab, theme, setTheme, changes } = useWorkbench();
+  const { previewTab, setPreviewTab, theme, setTheme, changes, plans } = useWorkbench();
   return (
     <section className="preview-panel">
       <header className="preview-header">
@@ -85,6 +88,7 @@ export function PreviewPanel() {
             { id: 'terminal', label: '终端' },
             { id: 'files', label: '文件' },
             { id: 'changes', label: '变更', badge: changes.filter(item => !item.rolledBackAt && !item.acceptedAt).length },
+            { id: 'plans', label: '计划', badge: plans.filter(item => item.status === 'pending').length },
           ] as const).map(tab => (
             <button key={tab.id} className={previewTab === tab.id ? 'active' : ''} onClick={() => setPreviewTab(tab.id)}>
               {tab.label}
@@ -101,6 +105,7 @@ export function PreviewPanel() {
       {previewTab === 'terminal' ? <TerminalPreview /> : null}
       {previewTab === 'files' ? <FilePanel /> : null}
       {previewTab === 'changes' ? <ChangesPanel /> : null}
+      {previewTab === 'plans' ? <PlansPanel /> : null}
     </section>
   );
 }

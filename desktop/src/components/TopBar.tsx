@@ -17,7 +17,7 @@ interface MenuGroup {
 
 // 自绘标题栏：应用菜单 + 任务标签 + 服务状态 + 窗口按钮
 export function TopBar() {
-  const { theme, projects, sessions, currentProjectId, currentSessionId, approvals, messages, draft, running, loaded,
+  const { theme, projects, sessions, currentProjectId, currentSessionId, approvals, plans, messages, draft, running, loaded,
     setTheme, setDraft, selectSession, addProject, addSession } = useWorkbench();
   const [open, setOpen] = useState<string | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -159,6 +159,7 @@ export function TopBar() {
         <div className="tabstrip-end">
           {running ? <span className="pill running">任务执行中</span> : null}
           {approvals.length ? <span className="pill pending">待审批 {approvals.length}</span> : null}
+          {plans.filter(plan => plan.status === 'pending').length ? <span className="pill pending">待确认计划 {plans.filter(plan => plan.status === 'pending').length}</span> : null}
           <span className="pill"><span className={`status-dot ${loaded ? '' : 'warn'}`} />{loaded ? 'Agent 服务就绪' : '连接服务中'}</span>
         </div>
       </div>

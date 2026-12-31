@@ -100,6 +100,32 @@ export interface ProjectChanges {
   files: ChangeFileGroup[];
 }
 
+export type PlanStatus = 'pending' | 'approved' | 'rejected' | 'executed';
+
+export interface PlanStep {
+  title: string;
+  files: string[];
+  detail: string;
+}
+
+// 计划文档：plan 模式产出并保存的待确认计划，确认后由同一会话进入执行。
+export interface PlanDocument {
+  version: 1;
+  id: string;
+  sessionId: string;
+  cwd: string;
+  title: string;
+  goal: string;
+  steps: PlanStep[];
+  verification: string[];
+  risks: string[];
+  status: PlanStatus;
+  source: string;
+  createdAt: string;
+  updatedAt: string;
+  approvedAt?: string;
+}
+
 export type ServiceEvent =
   | { type: 'text'; text: string }
   | { type: 'tool_start'; name: string; input: Record<string, unknown> }
@@ -110,6 +136,8 @@ export type ServiceEvent =
   | { type: 'approval_resolved'; approval: Approval }
   | { type: 'task_status'; status: TaskStatus }
   | { type: 'file_change'; change: { id: string; taskId: string; path: string; tool: string; status: 'applied' | 'accepted' | 'rolled_back' } }
+  | { type: 'plan_created'; plan: PlanDocument }
+  | { type: 'plan_updated'; plan: PlanDocument }
   | { type: 'done'; reason: string }
   | { type: 'error'; message: string };
 

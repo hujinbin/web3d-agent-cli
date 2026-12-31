@@ -1,9 +1,9 @@
 import { create } from 'zustand';
 import { api, subscribeTask } from './api';
 import { buildApprovalPreview, type ApprovalPreview } from './diff';
-import type { Approval, ChangeFileGroup, FileChange, FilePreview, FileTreeEntry, Message, Project, Session, Task, TimedEvent } from './types';
+import type { Approval, ChangeFileGroup, FileChange, FilePreview, FileTreeEntry, Message, PlanDocument, Project, Session, Task, TimedEvent } from './types';
 
-type PreviewTab = 'web' | 'simulator' | 'terminal' | 'files' | 'changes';
+type PreviewTab = 'web' | 'simulator' | 'terminal' | 'files' | 'changes' | 'plans';
 type Decision = 'approve' | 'reject' | 'modify';
 type ChangeScope = 'task' | 'project';
 
@@ -39,6 +39,10 @@ interface WorkbenchState {
   approvalPreviews: Record<string, ApprovalPreview>;
   changeBusyId: string | null;
   changeBatch: 'accept' | 'rollback' | null;
+  plans: PlanDocument[];
+  plansLoading: boolean;
+  planBusyId: string | null;
+  planDetailId: string | null;
 
   initialize: () => Promise<void>;
   selectProject: (id: string) => Promise<void>;
@@ -64,6 +68,11 @@ interface WorkbenchState {
   setChangeScope: (scope: ChangeScope) => Promise<void>;
   acceptFileChanges: (path: string) => Promise<void>;
   rollbackFileChanges: (path: string) => Promise<void>;
+  loadPlans: () => Promise<void>;
+  openPlan: (id: string | null) => void;
+  approvePlan: (id: string) => Promise<void>;
+  rejectPlan: (id: string) => Promise<void>;
+  executePlan: (plan: PlanDocument) => Promise<void>;
   send: () => Promise<void>;
   decide: (id: string, decision: Decision, comment?: string) => Promise<void>;
   cancel: () => Promise<void>;
@@ -89,6 +98,39 @@ async function computeApprovalPreview(projectId: string, approval: Approval): Pr
     }
     return null;
   }
+}
+
+// 订阅任务事件流并刷新会话、文件、变更与计划；发送任务与执行计划共用。
+function watchTask(taskId: string, sessionId: string, options: { clearEvents: boolean }): void {
+  const set = useWorkbench.setState.bind(useWorkbench);
+  const get = useWorkbench.getState;
+  if (options.clearEvents) set({ events: [] });
+  unsubscribe?.();
+  unsubscribe = subscribeTask(taskId, 0, (event) => {
+    set(state => ({ events: [...state.events, event].slice(-800) }));
+    if (event.type === 'approval_required' || event.type === 'approval_resolved') void get().refreshApprovals();
+    if (event.type === 'file_change') {
+      void get().loadChanges(event.change.taskId);
+      void get().loadFiles();
+      if (event.change.path === get().selectedFilePath) void get().openFile(event.change.path);
+    }
+    if (event.type === 'plan_created' || event.type === 'plan_updated') void get().loadPlans();
+    const finished = event.type === 'done' || event.type === 'error' ||
+      (event.type === 'task_status' && ['completed', 'failed', 'cancelled'].includes(event.status));
+    if (finished) {
+      void (async () => {
+        const [messages, tasks] = await Promise.all([api.listMessages(sessionId), api.listTasks(sessionId)]);
+        set({ messages, tasks, running: tasks.some(task => task.status === 'running' || task.status === 'awaiting_approval') });
+        await get().loadFiles();
+        await get().loadChanges(tasks[0]?.id);
+        await get().loadPlans();
+      })().catch(error => set({ error: messageOf(error) }));
+      unsubscribe?.(); unsubscribe = null;
+    }
+  }, (error) => {
+    set({ error: error.message, running: false });
+    unsubscribe?.(); unsubscribe = null;
+  });
 }
 
 export const useWorkbench = create<WorkbenchState>((set, get) => ({
@@ -123,6 +165,10 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
   approvalPreviews: {},
   changeBusyId: null,
   changeBatch: null,
+  plans: [],
+  plansLoading: false,
+  planBusyId: null,
+  planDetailId: null,
 
   initialize: async () => {
     try {
@@ -137,11 +183,13 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
     set({
       currentProjectId: id, currentSessionId: null, messages: [], tasks: [], events: [],
       files: [], filesTruncated: false, selectedFilePath: null, filePreview: null, changes: [], changeGroups: [], changeDetailId: null,
+      plans: [], planDetailId: null,
     });
     try {
       const sessions = await api.listSessions(id);
       set({ sessions });
       await get().loadFiles();
+      await get().loadPlans();
       if (sessions[0]) await get().selectSession(sessions[0].id);
     } catch (error) { set({ error: messageOf(error) }); }
   },
@@ -319,6 +367,60 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
     finally { set({ changeBatch: null }); }
   },
 
+  loadPlans: async () => {
+    const projectId = get().currentProjectId;
+    if (!projectId) { set({ plans: [] }); return; }
+    set({ plansLoading: true });
+    try {
+      const plans = await api.listProjectPlans(projectId);
+      // 切换项目期间返回的过期响应直接丢弃。
+      if (get().currentProjectId !== projectId) return;
+      set({ plans, plansLoading: false });
+    } catch (error) { set({ plansLoading: false, error: messageOf(error) }); }
+  },
+
+  openPlan: (id) => set({ planDetailId: id }),
+
+  approvePlan: async (id) => {
+    const projectId = get().currentProjectId;
+    if (!projectId || get().planBusyId) return;
+    set({ planBusyId: id });
+    try {
+      await api.approvePlan(projectId, id);
+      await get().loadPlans();
+      set({ error: null });
+    } catch (error) { set({ error: messageOf(error) }); }
+    finally { set({ planBusyId: null }); }
+  },
+
+  rejectPlan: async (id) => {
+    const projectId = get().currentProjectId;
+    if (!projectId || get().planBusyId) return;
+    set({ planBusyId: id });
+    try {
+      await api.rejectPlan(projectId, id);
+      await get().loadPlans();
+      set({ error: null });
+    } catch (error) { set({ error: messageOf(error) }); }
+    finally { set({ planBusyId: null }); }
+  },
+
+  executePlan: async (plan) => {
+    const { currentProjectId, running, mode, demo } = get();
+    if (!currentProjectId || running || get().planBusyId) return;
+    // 计划只能在原会话执行，因此执行前切到计划绑定的会话；执行任务仍遵守当前模式，plan 模式降级为 ask。
+    if (get().currentSessionId !== plan.sessionId) await get().selectSession(plan.sessionId);
+    set({ planBusyId: plan.id });
+    try {
+      const result = await api.executePlan(currentProjectId, plan.id, { mode: mode === 'auto-edit' ? 'auto-edit' : 'ask', demo });
+      await get().loadPlans();
+      set({ running: true, error: null });
+      watchTask(result.taskId, plan.sessionId, { clearEvents: true });
+      await get().refreshApprovals();
+    } catch (error) { set({ error: messageOf(error) }); }
+    finally { set({ planBusyId: null }); }
+  },
+
   refreshApprovals: async () => {
     try {
       const approvals = await api.listApprovals();
@@ -345,30 +447,7 @@ export const useWorkbench = create<WorkbenchState>((set, get) => ({
     try {
       const taskId = await api.createTask({ sessionId: currentSessionId, projectId: currentProjectId, prompt, mode, demo });
       set({ tasks: [{ ...optimistic, id: taskId }, ...get().tasks.filter(task => task.id !== 'pending')], events: [] });
-      unsubscribe?.();
-      unsubscribe = subscribeTask(taskId, 0, (event) => {
-        set(state => ({ events: [...state.events, event].slice(-800) }));
-        if (event.type === 'approval_required' || event.type === 'approval_resolved') void get().refreshApprovals();
-        if (event.type === 'file_change') {
-          void get().loadChanges(event.change.taskId);
-          void get().loadFiles();
-          if (event.change.path === get().selectedFilePath) void get().openFile(event.change.path);
-        }
-        const finished = event.type === 'done' || event.type === 'error' ||
-          (event.type === 'task_status' && ['completed', 'failed', 'cancelled'].includes(event.status));
-        if (finished) {
-          void (async () => {
-            const [messages, tasks] = await Promise.all([api.listMessages(currentSessionId), api.listTasks(currentSessionId)]);
-            set({ messages, tasks, running: tasks.some(task => task.status === 'running' || task.status === 'awaiting_approval') });
-            await get().loadFiles();
-            await get().loadChanges(tasks[0]?.id);
-          })().catch(error => set({ error: messageOf(error) }));
-          unsubscribe?.(); unsubscribe = null;
-        }
-      }, (error) => {
-        set({ error: error.message, running: false });
-        unsubscribe?.(); unsubscribe = null;
-      });
+      watchTask(taskId, currentSessionId, { clearEvents: false });
       await get().refreshApprovals();
     } catch (error) {
       set({ error: messageOf(error), running: false, tasks: get().tasks.filter(task => task.id !== 'pending') });
